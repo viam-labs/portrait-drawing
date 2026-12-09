@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/golang/geo/r3"
 	"go.viam.com/rdk/components/camera"
@@ -92,19 +93,22 @@ func (d *fakeDrawer) DoCommand(_ context.Context, cmd map[string]any) (map[strin
 type fakePython struct {
 	out   map[string]string
 	stdin map[string][]byte
+	args  map[string][]string
 }
 
 func (p *fakePython) run(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
 	p.stdin[args[0]] = stdin
+	p.args[args[0]] = args
 	return []byte(p.out[args[0]]), nil
 }
 
 func newTestFinder(t *testing.T, cfg *Config, py map[string]string) (*paperFinder, *fakeCamera, *fakeSwitch, *fakeDrawer, *fakePython) {
 	t.Helper()
 	cam, sw, dr := &fakeCamera{}, &fakeSwitch{}, &fakeDrawer{}
-	fp := &fakePython{out: py, stdin: map[string][]byte{}}
+	fp := &fakePython{out: py, stdin: map[string][]byte{}, args: map[string][]string{}}
 	f, err := newWithClients(generic.Named("finder"), logging.NewTestLogger(t), cfg, cam, sw, dr, fp.run, t.TempDir())
 	test.That(t, err, test.ShouldBeNil)
+	f.wait = func(context.Context, time.Duration) error { return nil }
 	return f, cam, sw, dr, fp
 }
 
@@ -323,6 +327,8 @@ func TestLook_worksUncalibratedAndShowsTheView(t *testing.T) {
 	test.That(t, hasPNG, test.ShouldBeFalse)
 	test.That(t, sw.positions, test.ShouldResemble, []uint32{surveyPosition})
 	test.That(t, string(fp.stdin["sheets"]), test.ShouldEqual, "photo")
+	// Nothing to measure sizes with yet.
+	test.That(t, fp.args["sheets"], test.ShouldResemble, []string{"sheets", "--annotate"})
 	test.That(t, len(view.cmds), test.ShouldEqual, 1)
 	set := view.cmds[0]["set_image"].(map[string]any)
 	test.That(t, set["image_b64"], test.ShouldEqual, "cG5n")
@@ -370,4 +376,81 @@ func mapsOf(t *testing.T, v any) []map[string]any {
 		out[i] = item.(map[string]any)
 	}
 	return out
+}
+
+func TestFind_sendsSizesOnceCalibrated(t *testing.T) {
+	cfg := validConfig()
+	cfg.MaxSizeErrorMM = 6
+	f, _, _, _, fp := newTestFinder(t, cfg, map[string]string{"sheets": `{"sheets":[]}`})
+	f.cal = &halfScale
+	_, err := f.DoCommand(context.Background(), map[string]any{"find": nil})
+	test.That(t, err, test.ShouldBeNil)
+	args := fp.args["sheets"]
+	test.That(t, len(args), test.ShouldEqual, 3)
+	test.That(t, args[1], test.ShouldEqual, "--sizes")
+	var sizes struct {
+		Homography [3][3]float64 `json:"homography"`
+		CardMM     []float64     `json:"card_mm"`
+		NameTagMM  []float64     `json:"name_tag_mm"`
+		MaxErrorMM float64       `json:"max_error_mm"`
+	}
+	test.That(t, json.Unmarshal([]byte(args[2]), &sizes), test.ShouldBeNil)
+	test.That(t, sizes.Homography, test.ShouldResemble, halfScale.Homography)
+	test.That(t, sizes.CardMM, test.ShouldResemble, []float64{101.6, 152.4})
+	// The camera sees the tag's backing, not just its label.
+	test.That(t, sizes.NameTagMM, test.ShouldResemble, []float64{85.5, 56.5})
+	test.That(t, sizes.MaxErrorMM, test.ShouldEqual, 6.0)
+}
+
+func TestFind_saysHowEachSheetWasTold(t *testing.T) {
+	card := cardAt(0, 0, false)
+	card["kind_by"] = "size"
+	f, _, _, _, _ := newTestFinder(t, validConfig(), map[string]string{"sheets": sheetJSON(t, card)})
+	f.cal = &halfScale
+	out, err := f.DoCommand(context.Background(), map[string]any{"find": nil})
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, mapsOf(t, out["sheets"])[0]["kind_by"], test.ShouldEqual, "size")
+}
+
+func TestPhoto_settlesAtTheSurveyPoseBeforeTheShot(t *testing.T) {
+	f, cam, sw, _, _ := newTestFinder(t, validConfig(), map[string]string{"sheets": `{"sheets":[]}`})
+	test.That(t, *f.cfg.SettleSec, test.ShouldEqual, defaultSettleSec)
+	var waited []time.Duration
+	f.wait = func(_ context.Context, d time.Duration) error {
+		test.That(t, len(sw.positions), test.ShouldEqual, 1)
+		test.That(t, cam.filters, test.ShouldBeEmpty)
+		waited = append(waited, d)
+		return nil
+	}
+	_, err := f.DoCommand(context.Background(), map[string]any{"look": map[string]any{}})
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, waited, test.ShouldResemble, []time.Duration{time.Second})
+	test.That(t, len(cam.filters), test.ShouldEqual, 1)
+}
+
+func TestPhoto_settleSecZeroDoesNotWait(t *testing.T) {
+	cfg := validConfig()
+	cfg.SettleSec = new(0.0)
+	f, _, _, _, _ := newTestFinder(t, cfg, nil)
+	test.That(t, *f.cfg.SettleSec, test.ShouldEqual, 0.0)
+	test.That(t, sleep(context.Background(), 0), test.ShouldBeNil)
+}
+
+func TestPhoto_aCanceledSettleTakesNoPhoto(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	test.That(t, sleep(ctx, time.Hour), test.ShouldEqual, context.Canceled)
+	f, cam, _, _, _ := newTestFinder(t, validConfig(), nil)
+	f.wait = sleep
+	_, err := f.photo(ctx)
+	test.That(t, err, test.ShouldEqual, context.Canceled)
+	test.That(t, cam.filters, test.ShouldBeEmpty)
+}
+
+func TestConfigValidate_settleSecMustNotBeNegative(t *testing.T) {
+	cfg := validConfig()
+	cfg.SettleSec = new(-1.0)
+	_, _, err := cfg.Validate("")
+	test.That(t, err, test.ShouldNotBeNil)
+	test.That(t, err.Error(), test.ShouldContainSubstring, "settle_sec")
 }

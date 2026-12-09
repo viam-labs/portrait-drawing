@@ -10,11 +10,17 @@ calibration that turns their pixels into arm coordinates.
 Everything here is in pixels; turning that into millimetres and arm poses is
 the Go service's job, with the homography `fit` returns.
 
-A sheet is anything clearly brighter than the mat around it. A portrait card
-is white all over; a name tag is a coloured label inside a white border (its
-peel-off backing), and the colour varies by event. Comparing a sheet's middle
-with its edge tells the two apart whatever the label colour, and cancels the
-camera's colour cast.
+A sheet is anything clearly brighter than the mat around it. Whether it is a
+portrait card or a name tag is settled by the first of these that can say:
+
+1. Size, when `--sizes` gives the calibration: a tag is much smaller than a
+   card, whatever it looks like.
+2. The Viam logo printed on a tag. Finding it says tag; not finding it says
+   nothing, since a tag design may lack it.
+3. Colour: a card is white all over, and a tag a coloured label inside a white
+   border (its peel-off backing). Comparing a sheet's middle with its edge
+   works whatever the label colour, and cancels the camera's colour cast, but
+   misses a white label.
 """
 
 import argparse
@@ -51,6 +57,10 @@ CARD_STROKE_MM = 8.0
 # A tag is "used" once it has handwriting: ink taller than its printed labels.
 TAG_HANDWRITING_MM = 4.0
 LOGO_MIN_SCORE = 0.45
+# Enough to call a sheet a tag on its logo alone. A blank card's best match is
+# noise on a flat patch: it scores up to 0.6, with almost no contrast.
+LOGO_TAG_SCORE = 0.75
+LOGO_TAG_CONTRAST = 10
 DEFAULT_LOGO = Path(__file__).resolve().parent.parent / "assets" / "viam_logo.png"
 
 
@@ -213,9 +223,29 @@ def find_logo(gray, mask, template):
             res = cv2.matchTemplate(region, t, cv2.TM_CCOEFF_NORMED)
             _, score, _, at = cv2.minMaxLoc(res)
             if best is None or score > best["score"]:
-                best = {"rotation": deg, "score": float(score), "up": up,
+                patch = region[at[1]:at[1] + t.shape[0], at[0]:at[0] + t.shape[1]]
+                best = {"rotation": deg, "score": float(score), "up": up, "contrast": float(patch.std()),
                         "box": [int(x0 + at[0]), int(y0 + at[1]), int(t.shape[1]), int(t.shape[0])]}
     return best
+
+
+def is_tag_logo(logo):
+    return logo is not None and logo["score"] >= LOGO_TAG_SCORE and logo["contrast"] >= LOGO_TAG_CONTRAST
+
+
+def measured_mm(corners, homography):
+    """The sheet's short and long side in mm, each the mean of a pair of opposite sides."""
+    mm = cv2.perspectiveTransform(corners.reshape(-1, 1, 2).astype(float), np.asarray(homography, float))
+    sides = side_lengths(mm.reshape(-1, 2))
+    a, b = (sides[0] + sides[2]) / 2, (sides[1] + sides[3]) / 2
+    return min(a, b), max(a, b)
+
+
+def kind_by_size(measured, sizes):
+    """The one kind the sheet measures as, within the tolerance, or None."""
+    fits = [kind for kind, key in (("card", "card_mm"), ("name_tag", "name_tag_mm"))
+            if all(abs(m - n) <= sizes["max_error_mm"] for m, n in zip(measured, sorted(sizes[key])))]
+    return fits[0] if len(fits) == 1 else None
 
 
 def find_logo_square(gray, mask, template, corners):
@@ -266,7 +296,10 @@ def ink_strokes(lightness, mask, px_per_mm, exclude=None):
     return out
 
 
-def find_sheets(img, template):
+def find_sheets(img, template, sizes=None):
+    """sizes, when given, is the calibration and the outlines to tell kinds
+    apart by: {"homography": image-to-mm 3x3, "card_mm": [w, h],
+    "name_tag_mm": [w, h], "max_error_mm": tolerance}."""
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(float)
     lightness = lab[..., 0]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -316,32 +349,53 @@ def find_sheets(img, template):
             continue
         ab = lab[..., 1:]
         shift = float(np.linalg.norm(np.median(ab[core > 0], 0) - np.median(ab[edge > 0], 0)))
-        kind = "name_tag" if shift >= TAG_COLOUR_SHIFT else "card"
         corners = quad_corners(c)
         long_px, short_px = max(rw, rh), min(rw, rh)
-        nominal = TAG_MM if kind == "name_tag" else CARD_MM
-        px_per_mm = (long_px / max(nominal) + short_px / min(nominal)) / 2
-        sheet = {"kind": kind, "colour_shift": round(shift, 1), "size_px": [round(short_px, 1), round(long_px, 1)]}
-        # Keep ink checks off the sheet's edge, where the border meets the mat.
-        interior = cv2.erode(filled, np.ones((int(3 * px_per_mm) | 1,) * 2, np.uint8))
+        measured = measured_mm(corners, sizes["homography"]) if sizes else None
+
+        def px_per_mm(nominal):
+            short_mm, long_mm = measured or (min(nominal), max(nominal))
+            return (long_px / long_mm + short_px / short_mm) / 2
+
+        def interior(ppm):
+            # Keep ink checks off the sheet's edge, where the border meets the mat.
+            return cv2.erode(filled, np.ones((int(3 * ppm) | 1,) * 2, np.uint8))
+
+        kind = kind_by_size(measured, sizes) if sizes else None
+        kind_by = "size"
+        logo = None
+        if kind != "card":
+            tag_interior = interior(px_per_mm(TAG_MM))
+            logo = find_logo_square(gray, tag_interior, template, corners)
+            if kind is None and is_tag_logo(logo):
+                kind, kind_by = "name_tag", "logo"
+        if kind is None:
+            kind = "name_tag" if shift >= TAG_COLOUR_SHIFT else "card"
+            kind_by = "colour"
+        sheet = {"kind": kind, "kind_by": kind_by, "colour_shift": round(shift, 1),
+                 "size_px": [round(short_px, 1), round(long_px, 1)]}
+        if measured:
+            sheet["measured_mm"] = [round(measured[0], 1), round(measured[1], 1)]
         if kind == "name_tag":
-            logo = find_logo_square(gray, interior, template, corners)
+            ppm = px_per_mm(TAG_MM)
             if logo and logo["score"] >= LOGO_MIN_SCORE:
                 corners = reading_order(corners, np.array(logo["up"]))
-                sheet["logo"] = {"rotation": logo["rotation"], "score": round(logo["score"], 2), "box_px": logo["box"]}
+                sheet["logo"] = {"rotation": logo["rotation"], "score": round(logo["score"], 2),
+                                 "contrast": round(logo["contrast"], 1), "box_px": logo["box"]}
                 exclude = logo["box"]
             else:
                 # Without the logo, which way up is unknown; keep it landscape.
                 corners = start_at(portrait_order(corners), 1)
                 sheet["logo"] = None
                 exclude = None
-            marks = ink_strokes(lightness, interior, px_per_mm, exclude)
+            marks = ink_strokes(lightness, tag_interior, ppm, exclude)
             tall = [m for m in marks if m[1] >= TAG_HANDWRITING_MM]
             sheet["handwriting"] = len(tall)
             sheet["used"] = len(tall) > 0
         else:
             corners = portrait_order(corners)
-            marks = ink_strokes(lightness, interior, px_per_mm)
+            ppm = px_per_mm(CARD_MM)
+            marks = ink_strokes(lightness, interior(ppm), ppm)
             strokes = [m for m in marks if m[0] >= CARD_STROKE_MM]
             sheet["strokes"] = len(strokes)
             sheet["used"] = len(strokes) >= USED_CARD_STROKES
@@ -371,9 +425,9 @@ def annotate(img, found):
         if s["kind"] == "name_tag":
             logo = s.get("logo")
             detail = f"logo {logo['score']}" if logo else "no logo"
-            label = f"name tag, {'used' if s.get('used') else 'fresh'}, {detail}"
+            label = f"name tag by {s['kind_by']}, {'used' if s.get('used') else 'fresh'}, {detail}"
         else:
-            label = f"card, {'used' if s.get('used') else 'fresh'}, {s.get('strokes', 0)} strokes"
+            label = f"card by {s['kind_by']}, {'used' if s.get('used') else 'fresh'}, {s.get('strokes', 0)} strokes"
         cx, cy = pts.mean(0).astype(int)
         (w, h), _ = cv2.getTextSize(label, font, scale, thick)
         org = (int(cx - w / 2), int(cy + h / 2))
@@ -491,6 +545,8 @@ def main():
     s = sub.add_parser("sheets")
     s.add_argument("--logo", default=str(DEFAULT_LOGO))
     s.add_argument("--annotate", action="store_true", help="add the photo with what was found drawn on it")
+    s.add_argument("--sizes", type=json.loads,
+                   help='tell kinds apart by size first: {"homography", "card_mm", "name_tag_mm", "max_error_mm"}')
     c = sub.add_parser("crosses")
     c.add_argument("--min-px", type=int, default=8)
     c.add_argument("--max-px", type=int, default=80)
@@ -503,7 +559,7 @@ def main():
         if template is None:
             raise SystemExit(f"could not read the logo template {a.logo}")
         img = read_image(data)
-        out = find_sheets(img, template)
+        out = find_sheets(img, template, a.sizes)
         if a.annotate:
             out["annotated_png_b64"] = annotate(img, out)
     elif a.cmd == "crosses":

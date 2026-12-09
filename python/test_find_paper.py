@@ -183,3 +183,51 @@ def test_a_written_name_tag_is_used():
                         cv2.imread(str(DEFAULT_LOGO), cv2.IMREAD_GRAYSCALE))["sheets"]
     tags = [s for s in found if s["kind"] == "name_tag"]
     assert len(tags) == 1 and tags[0]["used"]
+
+
+WHITE_TAGS = cv2.imread(str(HERE / "testdata" / "white_tags.jpg"))
+
+
+def sizes_at(px_per_mm):
+    # A camera straight down, mirrored like the real one.
+    return {"homography": [[1 / px_per_mm, 0, 0], [0, -1 / px_per_mm, 0], [0, 0, 1]],
+            "card_mm": [101.6, 152.4], "name_tag_mm": [85.5, 56.5], "max_error_mm": 10}
+
+
+def test_white_tags_are_tags_by_their_logo():
+    found = find_sheets(WHITE_TAGS, LOGO)["sheets"]
+    assert len(found) == 5
+    for s in found:
+        assert (s["kind"], s["kind_by"]) == ("name_tag", "logo")
+        assert abs(s["logo"]["rotation"] - 180) <= 10
+        # The printed lines and labels are not handwriting.
+        assert not s["used"]
+
+
+def test_size_decides_before_the_logo():
+    # About 2.6 px/mm in this photo: tag-sized.
+    found = find_sheets(WHITE_TAGS, LOGO, sizes_at(2.6))["sheets"]
+    assert [(s["kind"], s["kind_by"]) for s in found] == [("name_tag", "size")] * 5
+    assert all(s["logo"]["score"] > 0.75 for s in found)
+    # At a scale that makes them card-sized, size wins over the logo.
+    found = find_sheets(WHITE_TAGS, LOGO, sizes_at(1.46))["sheets"]
+    assert [(s["kind"], s["kind_by"]) for s in found] == [("card", "size")] * 5
+
+
+def test_a_size_that_fits_neither_kind_falls_to_the_logo():
+    found = find_sheets(WHITE_TAGS, LOGO, sizes_at(1.9))["sheets"]
+    assert [(s["kind"], s["kind_by"]) for s in found] == [("name_tag", "logo")] * 5
+
+
+def test_blank_cards_are_not_tags_by_a_chance_logo_match():
+    for name in ("mat_view.jpg", "black_mat.jpg", "black_mat_glare.jpg", "written_tag.jpg"):
+        found = find_sheets(cv2.imread(str(HERE / "testdata" / name)), LOGO)["sheets"]
+        cards = [s for s in found if s["kind"] == "card"]
+        assert cards and all(s["kind_by"] == "colour" for s in cards), name
+
+
+def test_cli_takes_sizes():
+    raw = (HERE / "testdata" / "white_tags.jpg").read_bytes()
+    out = subprocess.run([sys.executable, str(HERE / "find_paper.py"), "sheets", "--sizes", json.dumps(sizes_at(2.6))],
+                         input=raw, capture_output=True, check=True)
+    assert {s["kind_by"] for s in json.loads(out.stdout)["sheets"]} == {"size"}
