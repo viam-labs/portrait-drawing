@@ -231,3 +231,43 @@ def test_cli_takes_sizes():
     out = subprocess.run([sys.executable, str(HERE / "find_paper.py"), "sheets", "--sizes", json.dumps(sizes_at(2.6))],
                          input=raw, capture_output=True, check=True)
     assert {s["kind_by"] for s in json.loads(out.stdout)["sheets"]} == {"size"}
+
+
+AVERY = [{"name": "avery-5144", "border_colour": "blue", "label_mm": [85.7, 59.3], "reads": "landscape"}]
+
+
+def avery_sheets(img):
+    return find_sheets(img, cv2.imread(str(DEFAULT_LOGO), cv2.IMREAD_GRAYSCALE), profiles=AVERY)["sheets"]
+
+
+def test_avery_tags_are_known_by_their_printed_border():
+    # Five white tags with a blue scalloped border: one on a backing with the
+    # maker's print, one trimmed flush to the border, three on narrow backing.
+    found = avery_sheets(cv2.imread(str(HERE / "testdata" / "avery_5144.jpg")))
+    tags = [s for s in found if s["kind"] == "name_tag"]
+    assert len(tags) == 5 and len(found) == 5
+    assert all(t["kind_by"] == "border" and t["profile"] == "avery-5144" for t in tags)
+    # The border is print, not writing.
+    assert not any(t["used"] for t in tags)
+    # Landscape: the name runs along the long side, from the first corner to the second.
+    for t in tags:
+        c = np.array(t["corners_px"])
+        assert np.linalg.norm(c[1] - c[0]) > 1.2 * np.linalg.norm(c[3] - c[0])
+
+
+def test_a_name_in_blue_pen_inside_the_border_is_writing():
+    img = cv2.imread(str(HERE / "testdata" / "avery_5144.jpg"))
+    # A short name in the blue of the border, inside the tag at the bottom middle.
+    for x0 in (535, 555, 575, 595):
+        cv2.line(img, (x0, 540), (x0 + 8, 570), (160, 100, 60), 2)
+    found = avery_sheets(img)
+    used = [s for s in found if s["used"]]
+    assert len(used) == 1 and used[0]["handwriting"] >= 1
+    c = np.array(used[0]["corners_px"]).mean(0)
+    assert 520 < c[0] < 630 and 520 < c[1] < 590
+
+
+def test_without_a_profile_the_border_is_not_looked_for():
+    found = find_sheets(cv2.imread(str(HERE / "testdata" / "avery_5144.jpg")),
+                        cv2.imread(str(DEFAULT_LOGO), cv2.IMREAD_GRAYSCALE))["sheets"]
+    assert not any(s.get("kind_by") == "border" for s in found)
