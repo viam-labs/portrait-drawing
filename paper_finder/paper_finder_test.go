@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -453,4 +454,87 @@ func TestConfigValidate_settleSecMustNotBeNegative(t *testing.T) {
 	_, _, err := cfg.Validate("")
 	test.That(t, err, test.ShouldNotBeNil)
 	test.That(t, err.Error(), test.ShouldContainSubstring, "settle_sec")
+}
+
+func averyProfile() *NameTagProfile {
+	return &NameTagProfile{BorderColour: "blue", LabelMM: [2]float64{85.7, 59.3}, WritingAreaMM: [2]float64{66, 38}, Reads: "landscape"}
+}
+
+func TestNameTagProfilesAreChecked(t *testing.T) {
+	cfg := validConfig()
+	cfg.NameTags = map[string]*NameTagProfile{"avery-5144": averyProfile()}
+	cfg.ActiveNameTags = []string{"avery-5144"}
+	_, _, err := cfg.Validate("")
+	test.That(t, err, test.ShouldBeNil)
+
+	cfg.ActiveNameTags = []string{"avery-5395"}
+	_, _, err = cfg.Validate("")
+	test.That(t, err.Error(), test.ShouldContainSubstring, "not in name_tags")
+
+	for _, mutate := range map[string]func(*NameTagProfile){
+		"border_colour":   func(p *NameTagProfile) { p.BorderColour = "purple" },
+		"reads":           func(p *NameTagProfile) { p.Reads = "diagonal" },
+		"label_mm":        func(p *NameTagProfile) { p.LabelMM = [2]float64{} },
+		"writing_area_mm": func(p *NameTagProfile) { p.WritingAreaMM = [2]float64{90, 38} },
+	} {
+		p := averyProfile()
+		mutate(p)
+		cfg.NameTags = map[string]*NameTagProfile{"avery-5144": p}
+		cfg.ActiveNameTags = []string{"avery-5144"}
+		_, _, err = cfg.Validate("")
+		test.That(t, err, test.ShouldNotBeNil)
+		test.That(t, err.Error(), test.ShouldContainSubstring, "name_tags.avery-5144")
+	}
+}
+
+func TestActiveProfilesReachPythonAndOthersDoNot(t *testing.T) {
+	cfg := validConfig()
+	cfg.NameTags = map[string]*NameTagProfile{"avery-5144": averyProfile(), "red-hello": {
+		BorderColour: "red", LabelMM: [2]float64{100, 70}, WritingAreaMM: [2]float64{80, 40},
+	}}
+	f, _, _, _, _ := newTestFinder(t, cfg, nil)
+	args, err := f.sheetsArgs()
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, args, test.ShouldNotContain, "--profiles")
+
+	f.cfg.ActiveNameTags = []string{"avery-5144"}
+	args, err = f.sheetsArgs()
+	test.That(t, err, test.ShouldBeNil)
+	joined := strings.Join(args, " ")
+	test.That(t, joined, test.ShouldContainSubstring, `"name":"avery-5144"`)
+	test.That(t, joined, test.ShouldContainSubstring, `"border_colour":"blue"`)
+	test.That(t, joined, test.ShouldNotContainSubstring, "red-hello")
+}
+
+func TestABorderedTagGetsItsProfilesWritingArea(t *testing.T) {
+	cfg := validConfig()
+	cfg.NameTags = map[string]*NameTagProfile{"avery-5144": averyProfile()}
+	cfg.ActiveNameTags = []string{"avery-5144"}
+	// The label itself, landscape, at halfScale (2 px per mm).
+	lw, lh := 2*85.7, 2*59.3
+	tag := map[string]any{
+		"kind": "name_tag", "kind_by": "border", "profile": "avery-5144", "used": false, "handwriting": 0,
+		"corners_px": [][2]float64{{0, 0}, {lw, 0}, {lw, lh}, {0, lh}},
+	}
+	f, _, _, _, _ := newTestFinder(t, cfg, map[string]string{"sheets": sheetJSON(t, tag)})
+	f.cal = &halfScale
+	out, err := f.DoCommand(context.Background(), map[string]any{"find": map[string]any{"kind": "name_tag"}})
+	test.That(t, err, test.ShouldBeNil)
+	sheets := mapsOf(t, out["sheets"])
+	test.That(t, len(sheets), test.ShouldEqual, 1)
+	test.That(t, sheets[0]["profile"], test.ShouldEqual, "avery-5144")
+	tl, _, w, h := paperOf(t, sheets[0])
+	test.That(t, w, test.ShouldEqual, 66.0)
+	test.That(t, h, test.ShouldEqual, 38.0)
+	// Centred in the label: (85.7 - 66) / 2 in from its left, (59.3 - 38) / 2 down.
+	test.That(t, tl["x"], test.ShouldAlmostEqual, (85.7-66)/2, 1e-6)
+	test.That(t, tl["y"], test.ShouldAlmostEqual, -(59.3-38)/2, 1e-6)
+
+	// A label the wrong size for its profile is rejected, not written on.
+	tag["corners_px"] = [][2]float64{{0, 0}, {2 * 120, 0}, {2 * 120, lh}, {0, lh}}
+	f, _, _, _, _ = newTestFinder(t, cfg, map[string]string{"sheets": sheetJSON(t, tag)})
+	f.cal = &halfScale
+	out, err = f.DoCommand(context.Background(), map[string]any{"find": nil})
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, out["sheets"], test.ShouldBeEmpty)
 }

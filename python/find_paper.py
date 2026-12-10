@@ -296,10 +296,81 @@ def ink_strokes(lightness, mask, px_per_mm, exclude=None):
     return out
 
 
-def find_sheets(img, template, sizes=None):
+# A printed border's colour, as a test on LAB (OpenCV's 0-255 scale): blue
+# reads b well below 128, red a well above, green a well below.
+BORDER_COLOURS = {
+    "blue": lambda lab: lab[..., 2] < 112,
+    "red": lambda lab: lab[..., 1] > 150,
+    "green": lambda lab: lab[..., 1] < 108,
+}
+MIN_BORDER_FILL = 0.85
+MAX_BORDER_ASPECT_ERROR = 0.2
+
+
+def find_bordered_tags(img, lab, inside, profiles, sizes=None):
+    """Name tags known by a printed border: the border's outline is the label's,
+    whatever backing is left around it, and only inside it can there be writing.
+    Each profile is {"name", "border_colour", "label_mm": [a, b], "reads":
+    "landscape" | "portrait"}."""
+    lightness = lab[..., 0]
+    tags, covered = [], np.zeros(lightness.shape, np.uint8)
+    for prof in profiles:
+        test = BORDER_COLOURS.get(prof.get("border_colour"))
+        if test is None:
+            continue
+        short_mm, long_mm = sorted(prof["label_mm"])
+        ink = (test(lab) & (lightness > 50) & (lightness < 230) & (inside > 0)).astype(np.uint8) * 255
+        ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        _, parts = cv2.connectedComponents(ink)
+        contours, _ = cv2.findContours(ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for c in contours:
+            area = cv2.contourArea(c)
+            if area < MIN_SHEET_PX / 2:
+                continue
+            (_, _), (rw, rh), _ = cv2.minAreaRect(c)
+            if area / (rw * rh) < MIN_BORDER_FILL:
+                continue
+            if abs(max(rw, rh) / min(rw, rh) - long_mm / short_mm) > MAX_BORDER_ASPECT_ERROR:
+                continue
+            corners = quad_corners(c)
+            measured = measured_mm(corners, sizes["homography"]) if sizes else None
+            if measured and not all(abs(m - n) <= sizes["max_error_mm"] for m, n in zip(measured, (short_mm, long_mm))):
+                continue
+            label = np.zeros(lightness.shape, np.uint8)
+            cv2.drawContours(label, [c], -1, 255, -1)
+            ppm = (max(rw, rh) / long_mm + min(rw, rh) / short_mm) / 2
+            # Writing can only be on the white inside the border: the border
+            # itself, in the pen's own colour as often as not, is print. It is the
+            # one piece of that colour reaching the outline; a name in the same
+            # blue is a piece of its own.
+            x, y = c[0, 0]
+            ring = cv2.dilate((parts == parts[y, x]).astype(np.uint8) * 255, np.ones((7, 7), np.uint8))
+            field = cv2.erode(cv2.bitwise_and(label, cv2.bitwise_not(ring)), np.ones((int(1.5 * ppm) | 1,) * 2, np.uint8))
+            paper = np.median(lightness[field > 0]) if field.any() else 255
+            marks = (((lightness < paper * 0.7) | test(lab)) & (field > 0)).astype(np.uint8) * 255
+            n, _, stats, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(marks, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)))
+            tall = [i for i in range(1, n) if stats[i, cv2.CC_STAT_AREA] >= 4
+                    and max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT]) / ppm >= TAG_HANDWRITING_MM]
+            portrait = portrait_order(corners)
+            corners = portrait if prof.get("reads") == "portrait" else start_at(portrait, 1)
+            sheet = {"kind": "name_tag", "kind_by": "border", "profile": prof["name"],
+                     "size_px": [round(min(rw, rh), 1), round(max(rw, rh), 1)],
+                     "handwriting": len(tall), "used": len(tall) > 0, "logo": None,
+                     "corners_px": [[round(float(x), 2), round(float(y), 2)] for x, y in corners]}
+            if measured:
+                sheet["measured_mm"] = [round(measured[0], 1), round(measured[1], 1)]
+            tags.append(sheet)
+            covered |= label
+    return tags, covered
+
+
+def find_sheets(img, template, sizes=None, profiles=None):
     """sizes, when given, is the calibration and the outlines to tell kinds
     apart by: {"homography": image-to-mm 3x3, "card_mm": [w, h],
-    "name_tag_mm": [w, h], "max_error_mm": tolerance}."""
+    "name_tag_mm": [w, h], "max_error_mm": tolerance}. profiles, when given,
+    are name tags known by a printed border (see find_bordered_tags); they are
+    found first, and whatever the camera outlines around one, its backing or
+    its own white middle, is that tag."""
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(float)
     lightness = lab[..., 0]
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -327,6 +398,9 @@ def find_sheets(img, template, sizes=None):
     contours, _ = cv2.findContours(solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
 
     sheets, rejected = [], []
+    covered = np.zeros(lightness.shape, np.uint8)
+    if profiles:
+        sheets, covered = find_bordered_tags(img, lab, inside, profiles, sizes)
 
     def reject(c, reason):
         if cv2.contourArea(c) >= MIN_SHEET_PX / 4:
@@ -334,6 +408,9 @@ def find_sheets(img, template, sizes=None):
 
     for c in contours:
         area = cv2.contourArea(c)
+        m = cv2.moments(c)
+        if m["m00"] and covered[int(m["m01"] / m["m00"]), int(m["m10"] / m["m00"])]:
+            continue
         if area < MIN_SHEET_PX:
             reject(c, "too small")
             continue
@@ -424,7 +501,7 @@ def annotate(img, found):
         cv2.circle(out, tuple(int(v) for v in pts[0]), 7, colour, -1)
         if s["kind"] == "name_tag":
             logo = s.get("logo")
-            detail = f"logo {logo['score']}" if logo else "no logo"
+            detail = s["profile"] if s.get("profile") else (f"logo {logo['score']}" if logo else "no logo")
             label = f"name tag by {s['kind_by']}, {'used' if s.get('used') else 'fresh'}, {detail}"
         else:
             label = f"card by {s['kind_by']}, {'used' if s.get('used') else 'fresh'}, {s.get('strokes', 0)} strokes"
@@ -545,6 +622,8 @@ def main():
     s = sub.add_parser("sheets")
     s.add_argument("--logo", default=str(DEFAULT_LOGO))
     s.add_argument("--annotate", action="store_true", help="add the photo with what was found drawn on it")
+    s.add_argument("--profiles", type=json.loads,
+                   help='name tags known by a printed border: [{"name", "border_colour", "label_mm", "reads"}]')
     s.add_argument("--sizes", type=json.loads,
                    help='tell kinds apart by size first: {"homography", "card_mm", "name_tag_mm", "max_error_mm"}')
     c = sub.add_parser("crosses")
@@ -559,7 +638,7 @@ def main():
         if template is None:
             raise SystemExit(f"could not read the logo template {a.logo}")
         img = read_image(data)
-        out = find_sheets(img, template, a.sizes)
+        out = find_sheets(img, template, a.sizes, a.profiles)
         if a.annotate:
             out["annotated_png_b64"] = annotate(img, out)
     elif a.cmd == "crosses":

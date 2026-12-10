@@ -867,6 +867,46 @@ calibration too, which then takes the offset into account.
 | `card_width_mm`, `card_height_mm` | number | no | Default 101.6 x 152.4 (4 x 6 in). |
 | `name_tag_width_mm`, `name_tag_height_mm` | number | no | The label's writing area, inside its white backing. Default 82 x 53. |
 | `max_size_error_mm` | number | no | How far a sheet's measured size may be from its kind's: within it, size alone decides the kind; outside it for the kind chosen, the sheet is rejected as something else. Default 10. |
+| `name_tags` | object | no | Kinds of name tag by name, kept so a stock used before needs no setting up again. See [Name tag profiles](#name-tag-profiles). |
+| `active_name_tags` | array | no | The kinds from `name_tags` on the mat now. |
+
+#### Name tag profiles
+
+Name tag stock changes from event to event. Each kind gets a profile, and
+`active_name_tags` says which are in use; switching stock is editing that list.
+
+```json
+"name_tags": {
+  "avery-5144": {
+    "border_colour": "blue",
+    "label_mm": [85.7, 59.3],
+    "writing_area_mm": [66, 38],
+    "reads": "landscape"
+  }
+},
+"active_name_tags": ["avery-5144"]
+```
+
+A tag of an active kind is found by its printed border before any other check.
+The border's outline is the label's, whatever backing is left around it, so a tag
+on a large backing and one trimmed flush to the border read the same. Only the
+clear area inside the border is checked for writing: the border is print, even
+in the pen's colour. A name touching the border would merge with it, so keep the
+writing area a few millimetres in from the border.
+
+| Field | Type | Description |
+|---|---|---|
+| `border_colour` | string | The printed border: `blue`, `red` or `green`. |
+| `label_mm` | [number, number] | The label's outside, either way round. A tag measuring more than `max_size_error_mm` off it is rejected. |
+| `writing_area_mm` | [number, number] | The clear area the name goes in, as width (along the name) and height, centred in the label. |
+| `reads` | string | Which way the name runs: `landscape`, along the label's long side (default), or `portrait`. A border the same both ways has no up; the name goes either way round. |
+
+`find` reports a profile's tags as `name_tag` with `kind_by` `border` and the
+`profile` name, and `look` and `view_camera` label them with it.
+
+| Stock | `border_colour` | `label_mm` | `writing_area_mm` |
+|---|---|---|---|
+| Avery 5144 (blue scalloped border) | `blue` | 85.7 x 59.3 | 66 x 38 |
 
 ### `look`
 

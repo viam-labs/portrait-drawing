@@ -95,6 +95,59 @@ type Config struct {
 	// MaxSizeErrorMM is how far a sheet's measured size may be from its kind's
 	// before it is rejected as something else lying on the mat.
 	MaxSizeErrorMM float64 `json:"max_size_error_mm,omitempty"`
+	// NameTags are kinds of name tag by name, so a stock used before needs no
+	// setting up again; ActiveNameTags are the ones on the mat now. A tag of an
+	// active kind is found by its own marks, ahead of the logo, colour and size
+	// checks that the stock without a profile relies on.
+	NameTags       map[string]*NameTagProfile `json:"name_tags,omitempty"`
+	ActiveNameTags []string                   `json:"active_name_tags,omitempty"`
+}
+
+// NameTagProfile is one kind of name tag.
+type NameTagProfile struct {
+	// BorderColour is the label's printed border: "blue", "red" or "green".
+	// Its outline is the label's whatever backing is left around it, and only
+	// inside it is there anything written.
+	BorderColour string `json:"border_colour"`
+	// LabelMM is the label's outside, either way round.
+	LabelMM [2]float64 `json:"label_mm"`
+	// WritingAreaMM is the clear area inside the border a name goes in, as
+	// width (along the name) and height.
+	WritingAreaMM [2]float64 `json:"writing_area_mm"`
+	// Reads is which way the name runs: "landscape", along the label's long
+	// side (the default), or "portrait", along its short side.
+	Reads string `json:"reads,omitempty"`
+}
+
+var borderColours = map[string]bool{"blue": true, "red": true, "green": true}
+
+func (p *NameTagProfile) validate(name string) error {
+	if !borderColours[p.BorderColour] {
+		return fmt.Errorf("name_tags.%s.border_colour must be blue, red or green, got %q", name, p.BorderColour)
+	}
+	if p.Reads != "" && p.Reads != "landscape" && p.Reads != "portrait" {
+		return fmt.Errorf("name_tags.%s.reads must be landscape or portrait, got %q", name, p.Reads)
+	}
+	if p.LabelMM[0] <= 0 || p.LabelMM[1] <= 0 || p.WritingAreaMM[0] <= 0 || p.WritingAreaMM[1] <= 0 {
+		return fmt.Errorf("name_tags.%s needs label_mm and writing_area_mm, each two sizes > 0", name)
+	}
+	long, short := math.Max(p.LabelMM[0], p.LabelMM[1]), math.Min(p.LabelMM[0], p.LabelMM[1])
+	along, across := long, short
+	if p.Reads == "portrait" {
+		along, across = short, long
+	}
+	if p.WritingAreaMM[0] > along || p.WritingAreaMM[1] > across {
+		return fmt.Errorf("name_tags.%s.writing_area_mm %v does not fit inside the label read %s (%.1f x %.1f)",
+			name, p.WritingAreaMM, p.readsOrDefault(), along, across)
+	}
+	return nil
+}
+
+func (p *NameTagProfile) readsOrDefault() string {
+	if p.Reads == "" {
+		return "landscape"
+	}
+	return p.Reads
 }
 
 // Validate returns implicit dependencies and any config errors.
@@ -122,6 +175,19 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	}
 	if cfg.SettleSec != nil && *cfg.SettleSec < 0 {
 		return nil, nil, fmt.Errorf("settle_sec must be >= 0, got %g", *cfg.SettleSec)
+	}
+	for name, p := range cfg.NameTags {
+		if p == nil {
+			return nil, nil, fmt.Errorf("name_tags.%s is empty", name)
+		}
+		if err := p.validate(name); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, name := range cfg.ActiveNameTags {
+		if cfg.NameTags[name] == nil {
+			return nil, nil, fmt.Errorf("active_name_tags names %q, which is not in name_tags", name)
+		}
 	}
 	if n := len(cfg.CalibrationPoints); n > 0 && n < minCalibrationPoints {
 		return nil, nil, fmt.Errorf("calibration_points needs at least %d points, got %d", minCalibrationPoints, n)
@@ -395,6 +461,7 @@ type pySheet struct {
 	Strokes     *int         `json:"strokes,omitempty"`
 	Handwriting *int         `json:"handwriting,omitempty"`
 	Logo        any          `json:"logo,omitempty"`
+	Profile     string       `json:"profile,omitempty"`
 }
 
 func (f *paperFinder) find(ctx context.Context, payload any) (map[string]any, error) {
@@ -485,8 +552,23 @@ func (f *paperFinder) detect(ctx context.Context) ([]byte, error) {
 // sheetsArgs is the sheets subcommand, with what it needs to tell cards from
 // tags by size once there is a calibration to measure them with.
 func (f *paperFinder) sheetsArgs() ([]string, error) {
+	args := []string{"sheets"}
+	if len(f.cfg.ActiveNameTags) > 0 {
+		profiles := make([]map[string]any, 0, len(f.cfg.ActiveNameTags))
+		for _, name := range f.cfg.ActiveNameTags {
+			p := f.cfg.NameTags[name]
+			profiles = append(profiles, map[string]any{
+				"name": name, "border_colour": p.BorderColour, "label_mm": p.LabelMM, "reads": p.readsOrDefault(),
+			})
+		}
+		raw, err := json.Marshal(profiles)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--profiles", string(raw))
+	}
 	if f.cal == nil {
-		return []string{"sheets"}, nil
+		return args, nil
 	}
 	backing := 2 * defaultBackingMarginMM
 	sizes, err := json.Marshal(map[string]any{
@@ -498,7 +580,7 @@ func (f *paperFinder) sheetsArgs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{"sheets", "--sizes", string(sizes)}, nil
+	return append(args, "--sizes", string(sizes)), nil
 }
 
 // look shows what the finder sees, in pixels, without needing a calibration.
@@ -557,13 +639,25 @@ func (f *paperFinder) place(s pySheet, near r3.Vector) (map[string]any, string) 
 	measuredW := (c[0].Distance(c[1]) + c[3].Distance(c[2])) / 2
 	measuredH := (c[0].Distance(c[3]) + c[1].Distance(c[2])) / 2
 	w, h, backing := f.cfg.CardWidthMM, f.cfg.CardHeightMM, 0.0
-	if s.Kind == kindNameTag {
+	outW, outH := w, h
+	prof := f.cfg.NameTags[s.Profile]
+	switch {
+	case prof != nil:
+		// The outline is the label's own; the name goes in the clear area inside its border.
+		w, h = prof.WritingAreaMM[0], prof.WritingAreaMM[1]
+		long, short := math.Max(prof.LabelMM[0], prof.LabelMM[1]), math.Min(prof.LabelMM[0], prof.LabelMM[1])
+		outW, outH = long, short
+		if prof.Reads == "portrait" {
+			outW, outH = short, long
+		}
+	case s.Kind == kindNameTag:
 		w, h = f.cfg.NameTagWidthMM, f.cfg.NameTagHeightMM
 		// What the camera outlines is the label's white backing; the label sits inside it.
 		backing = 2 * defaultBackingMarginMM
+		outW, outH = w+backing, h+backing
 	}
-	if math.Abs(measuredW-w-backing) > f.cfg.MaxSizeErrorMM || math.Abs(measuredH-h-backing) > f.cfg.MaxSizeErrorMM {
-		return nil, fmt.Sprintf("measures %.0f x %.0f mm, not a %s (%.0f x %.0f)", measuredW, measuredH, s.Kind, w, h)
+	if math.Abs(measuredW-outW) > f.cfg.MaxSizeErrorMM || math.Abs(measuredH-outH) > f.cfg.MaxSizeErrorMM {
+		return nil, fmt.Sprintf("measures %.0f x %.0f mm, not a %s (%.0f x %.0f)", measuredW, measuredH, s.Kind, outW-backing, outH-backing)
 	}
 	centre := c[0].Add(c[1]).Add(c[2]).Add(c[3]).Mul(0.25)
 	dir := across.Normalize()
@@ -596,6 +690,9 @@ func (f *paperFinder) place(s pySheet, near r3.Vector) (map[string]any, string) 
 	}
 	if s.Kind == kindNameTag {
 		out["logo"] = s.Logo
+	}
+	if s.Profile != "" {
+		out["profile"] = s.Profile
 	}
 	return out, ""
 }
