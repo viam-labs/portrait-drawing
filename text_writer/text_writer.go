@@ -70,6 +70,10 @@ type Config struct {
 	// steadier strokes than a portrait.
 	StrokeSpeedDegsPerSec              float64 `json:"stroke_speed_degs_per_sec,omitempty"`
 	StrokeAccelerationDegsPerSecPerSec float64 `json:"stroke_acceleration_degs_per_sec_per_sec,omitempty"`
+	// TouchPoints is how many touches the drawer's touch-off makes before each
+	// name, in place of its own: more follow a tag lying unevenly, such as over
+	// strips of tape. 0 leaves the drawer's.
+	TouchPoints int `json:"touch_points,omitempty"`
 }
 
 const defaultFill = 0.8
@@ -93,6 +97,9 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	}
 	if cfg.SpacingMM < 0 {
 		return nil, nil, fmt.Errorf("spacing_mm must be >= 0, got %g", cfg.SpacingMM)
+	}
+	if cfg.TouchPoints != 0 && (cfg.TouchPoints < 3 || cfg.TouchPoints > 12) {
+		return nil, nil, fmt.Errorf("touch_points must be 3 to 12 (0 leaves the drawer's), got %d", cfg.TouchPoints)
 	}
 	if cfg.StrokeSpeedDegsPerSec < 0 || cfg.StrokeAccelerationDegsPerSecPerSec < 0 {
 		return nil, nil, errors.New("stroke_speed_degs_per_sec and stroke_acceleration_degs_per_sec_per_sec must be >= 0")
@@ -337,6 +344,9 @@ func (w *textWriter) write(ctx context.Context, payload any) (map[string]any, er
 	}
 	if w.cfg.StrokeAccelerationDegsPerSecPerSec > 0 {
 		draw["stroke_acceleration_degs_per_sec_per_sec"] = w.cfg.StrokeAccelerationDegsPerSecPerSec
+	}
+	if w.cfg.TouchPoints > 0 {
+		draw["touch_points"] = w.cfg.TouchPoints
 	}
 	resp, err := w.drawer.DoCommand(ctx, map[string]any{"draw": draw})
 	if err != nil {

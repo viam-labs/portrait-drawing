@@ -147,7 +147,7 @@ before the pen is all the way down, and it pushes back harder once it is there.
 | `max_force` | number | **yes** | The limit while the pen is on the paper, in the sensor's own units, measured from the baseline below. Set it a little above the most you see in a normal drawing. |
 | `contact_force` | number | **yes** | The limit while the pen is more than `contact_margin_mm` above the paper, where a bare tip touches nothing. Set it above what the sensor reads while the arm travels with the pen lifted. |
 | `contact_margin_mm` | number | no | How far above the paper the early-contact check ends. Defaults to 2, and must be less than `lift_off_z_mm`. |
-| `retreat_pose` | string | no | An `erh:vmodutils:arm-position-saver` switch the arm goes to after the guard stops a drawing, somewhere a person can reach the pen to take the cap off, and after every finished drawing, so the sheet can be taken. Without it the arm goes to `home_pose`. |
+| `retreat_pose` | string | no | An `erh:vmodutils:arm-position-saver` switch the arm goes to after every finished drawing, so the sheet can be taken. Without it the arm goes to `home_pose`. A drawing that stops on a failure goes to `home_pose` instead. |
 
 A wrist sensor reads the weight of the pen holder and its own bias even with
 nothing touching — tens of newtons is normal. So every draw and every `resume`
@@ -167,7 +167,7 @@ the arm's controller if the sensor latched an overload.
 The sensor is polled every 20 ms through every move of a drawing. Each descent
 is made in two moves, down to the margin and then onto the paper, so the limit
 changes at a known height. When a limit is passed the arm stops, lifts the pen
-straight up, and goes to `retreat_pose`, or else the rest pose. `status` then reports the job as
+straight up, and goes to `home_pose`, or `retreat_pose` without one. So does any other failure mid-drawing, a touch-off refused for its slope included. `status` then reports the job as
 `failed` with a `fault` that says which limit was passed, and it stays
 resumable: `resume` redraws the stroke that tripped.
 
@@ -224,6 +224,7 @@ sheet keeps its plane.
 | `step_mm`, `fine_step_mm` | number | no | Steps before and after the pen first feels the paper. Default 0.2 and 0.05. |
 | `max_depth_mm` | number | no | How far below the configured height a touch may go before it gives up. Default 1.5. |
 | `max_tilt_mm_per_100mm` | number | no | The steepest plane the touches may fit before the drawing is refused as a sheet lying on something. Default 1. The top card of a spring-loaded stack held down at one end by a feed roller slopes by design; on armfarm07's card dispenser that is about 4. |
+| `points` | int | no | How many touches. Three fix a plane. More, up to 12, follow a surface that rises and falls between them, such as a tag lying over strips of mounting tape: the drawing goes on a least-squares plane through them plus each touch's height off it, blended between touches. Each costs about 3 s. Default 3; a `draw` may carry its own as `touch_points`. |
 
 It needs `force_guard`. The arm crosses between touches 40 mm above the paper
 and comes straight down to each, since a free move that also descends can dip
@@ -630,6 +631,7 @@ tray say, and the writer carries its corners into every draw.
 | `font` | string | no | TTF family for `outline`. Default tries Helvetica, then its metric-compatible clones. |
 | `spacing_mm` | number | no | Spacing of the points along each stroke. Default `2`. |
 | `stroke_speed_degs_per_sec`, `stroke_acceleration_degs_per_sec_per_sec` | number | no | Sent with each write's draw, in place of the drawer's: lettering wants slower, steadier strokes than a portrait. |
+| `touch_points` | int | no | Sent with each write's draw: how many touches the drawer's touch-off makes before each name, in place of its own. More follow a tag lying unevenly, such as over strips of tape, without slowing portraits. 3 to 12; 0 leaves the drawer's. |
 
 One drawer serves both surfaces. The queue pauses a portrait before a tag is
 written, the writer draws on the card through the same drawer, and the drawer

@@ -235,6 +235,7 @@ func TestABadCardInTheWriteIsRefused(t *testing.T) {
 func TestWriteCarriesItsStrokeSpeed(t *testing.T) {
 	cfg := cardConfig()
 	cfg.StrokeSpeedDegsPerSec, cfg.StrokeAccelerationDegsPerSecPerSec = 15, 60
+	cfg.TouchPoints = 7
 	fake := &fakeDrawer{resp: map[string]any{}}
 	w, _ := newTestWriter(t, cfg, fake, layoutJSON, nil)
 	_, err := w.DoCommand(context.Background(), map[string]any{"write": map[string]any{"text": "Ada"}})
@@ -242,6 +243,7 @@ func TestWriteCarriesItsStrokeSpeed(t *testing.T) {
 	draw := fake.cmds[0]["draw"].(map[string]any)
 	test.That(t, draw["stroke_speed_degs_per_sec"], test.ShouldEqual, 15.0)
 	test.That(t, draw["stroke_acceleration_degs_per_sec_per_sec"], test.ShouldEqual, 60.0)
+	test.That(t, draw["touch_points"], test.ShouldEqual, 7)
 
 	_, _, err = (&Config{Drawer: "d", PaperTopLeftCorner: card(), PaperWidthMM: 1, PaperHeightMM: 1, StrokeSpeedDegsPerSec: -1}).Validate("")
 	test.That(t, err, test.ShouldNotBeNil)

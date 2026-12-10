@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/golang/geo/r3"
@@ -37,6 +38,10 @@ const (
 	maxBaselineTries       = 10
 	minTouchSpreadMM       = 20.0
 	defaultMaxTiltPer100MM = 1.0
+	// minTouchSpacingMM keeps added touches apart: closer, they only add time.
+	minTouchSpacingMM  = 8.0
+	defaultTouchPoints = 3
+	maxTouchPoints     = 12
 )
 
 // TouchOffConfig finds the paper before each drawing by touching the pen down
@@ -64,6 +69,10 @@ type TouchOffConfig struct {
 	// that slopes by design, such as the top card of a spring-loaded stack held
 	// down at one end by a feed roller, needs more.
 	MaxTiltPer100MM float64 `json:"max_tilt_mm_per_100mm,omitempty"`
+	// Points is how many touches: 3 fix a plane; more follow a surface that
+	// rises and falls between them, such as a tag lying over strips of tape,
+	// at about 3 s each. Default 3; a draw may carry its own.
+	Points int `json:"points,omitempty"`
 	// PressMM is how far below the touched plane the pen draws, so it stays on
 	// the paper where the sheet dips. Each 0.1 mm presses about 1 N more with a
 	// felt tip on card.
@@ -90,6 +99,9 @@ func (c *TouchOffConfig) withDefaults() TouchOffConfig {
 	def(&out.FineStepMM, defaultTouchFineStepMM)
 	def(&out.MaxDepthMM, defaultTouchMaxDepthMM)
 	def(&out.MaxTiltPer100MM, defaultMaxTiltPer100MM)
+	if out.Points == 0 {
+		out.Points = defaultTouchPoints
+	}
 	return out
 }
 
@@ -105,20 +117,88 @@ func (c *TouchOffConfig) validate(guard *ForceGuardConfig) error {
 			return fmt.Errorf("touch_off.%s must be >= 0 (0 uses the default), got %g", name, v)
 		}
 	}
+	if c.Points != 0 && (c.Points < 3 || c.Points > maxTouchPoints) {
+		return fmt.Errorf("touch_off.points must be 3 to %d (0 uses %d), got %d", maxTouchPoints, defaultTouchPoints, c.Points)
+	}
 	if force := c.withDefaults().Force; force >= guard.MaxForce {
 		return fmt.Errorf("touch_off.force (%g) must be below force_guard.max_force (%g)", force, guard.MaxForce)
 	}
 	return nil
 }
 
-// touchPlane is z = z0 + bx*(x-x0) + by*(y-y0) in world mm.
+// touchPlane is z = z0 + bx*(x-x0) + by*(y-y0) in world mm, plus, with more
+// than three touches, each touch's height off that plane spread between them:
+// a tag lying over strips of tape rises and falls by the tape's thickness, which
+// no one plane follows.
 type touchPlane struct {
 	x0, y0, z0, bx, by float64
-	points             [3]r3.Vector
+	bumps              []r3.Vector
 }
 
 func (p *touchPlane) z(x, y float64) float64 {
+	return p.flat(x, y) + p.bump(x, y)
+}
+
+func (p *touchPlane) flat(x, y float64) float64 {
 	return p.z0 + p.bx*(x-p.x0) + p.by*(y-p.y0)
+}
+
+// bump weighs each touch's height off the plane by inverse square distance, so
+// it is exact at a touch and blends between them.
+func (p *touchPlane) bump(x, y float64) float64 {
+	var sum, weights float64
+	for _, b := range p.bumps {
+		d2 := (x-b.X)*(x-b.X) + (y-b.Y)*(y-b.Y)
+		if d2 < 1e-6 {
+			return b.Z
+		}
+		sum += b.Z / d2
+		weights += 1 / d2
+	}
+	if weights == 0 {
+		return 0
+	}
+	return sum / weights
+}
+
+// maxBump is the largest height off the plane at a touch.
+func (p *touchPlane) maxBump() float64 {
+	m := 0.0
+	for _, b := range p.bumps {
+		m = math.Max(m, math.Abs(b.Z))
+	}
+	return m
+}
+
+// fitPlane is the least-squares plane through the touches, with what each sits
+// off it kept as a bump. Three touches fix a plane exactly and leave none.
+func fitPlane(pts []r3.Vector) (*touchPlane, error) {
+	if len(pts) == 3 {
+		return planeThrough([3]r3.Vector{pts[0], pts[1], pts[2]})
+	}
+	if len(pts) < 3 {
+		return nil, errors.New("touch-off needs at least three points")
+	}
+	var cx, cy, cz float64
+	for _, p := range pts {
+		cx, cy, cz = cx+p.X, cy+p.Y, cz+p.Z
+	}
+	n := float64(len(pts))
+	cx, cy, cz = cx/n, cy/n, cz/n
+	var sxx, sxy, syy, sxz, syz float64
+	for _, p := range pts {
+		dx, dy, dz := p.X-cx, p.Y-cy, p.Z-cz
+		sxx, sxy, syy, sxz, syz = sxx+dx*dx, sxy+dx*dy, syy+dy*dy, sxz+dx*dz, syz+dy*dz
+	}
+	det := sxx*syy - sxy*sxy
+	if math.Abs(det) < 1e-6*(sxx+syy)*(sxx+syy) {
+		return nil, errors.New("touch-off points lie in a line, so they fix no plane")
+	}
+	plane := &touchPlane{x0: cx, y0: cy, z0: cz, bx: (sxz*syy - syz*sxy) / det, by: (syz*sxx - sxz*sxy) / det}
+	for _, p := range pts {
+		plane.bumps = append(plane.bumps, r3.Vector{X: p.X, Y: p.Y, Z: p.Z - plane.flat(p.X, p.Y)})
+	}
+	return plane, nil
 }
 
 // tilt is the plane's steepest slope, in mm per mm.
@@ -132,7 +212,7 @@ func planeThrough(pts [3]r3.Vector) (*touchPlane, error) {
 	if math.Abs(n.Z) < 1e-6*u.Norm()*v.Norm() {
 		return nil, errors.New("touch-off points lie in a line, so they fix no plane")
 	}
-	return &touchPlane{x0: pts[0].X, y0: pts[0].Y, z0: pts[0].Z, bx: -n.X / n.Z, by: -n.Y / n.Z, points: pts}, nil
+	return &touchPlane{x0: pts[0].X, y0: pts[0].Y, z0: pts[0].Z, bx: -n.X / n.Z, by: -n.Y / n.Z}, nil
 }
 
 type touchSample struct{ z, force float64 }
@@ -232,21 +312,50 @@ func boxTouchPoints(pts [][2]float64) [3][2]float64 {
 	return [3][2]float64{{minX, minY}, {maxX, minY}, {(minX + maxX) / 2, maxY}}
 }
 
+// touchPointsN is touchPointsFor's three, then as many more of the drawing's
+// points, each the one farthest from those already chosen, so the touches
+// spread over everything about to be drawn.
+func touchPointsN(polylines []Polyline, first, n int) [][2]float64 {
+	base := touchPointsFor(polylines, first)
+	out := [][2]float64{base[0], base[1], base[2]}
+	var pts [][2]float64
+	for _, poly := range polylines[first:] {
+		pts = append(pts, poly...)
+	}
+	for len(out) < n {
+		best, bestD := -1, minTouchSpacingMM
+		for i, p := range pts {
+			d := math.Inf(1)
+			for _, q := range out {
+				d = math.Min(d, math.Hypot(p[0]-q[0], p[1]-q[1]))
+			}
+			if d > bestD {
+				best, bestD = i, d
+			}
+		}
+		if best < 0 {
+			break
+		}
+		out = append(out, pts[best])
+	}
+	return out
+}
+
 // touchOff touches the pen down at each point in turn and fits the paper's plane.
 func (d *drawer) touchOff(
-	ctx context.Context, fs *referenceframe.FrameSystem, run *forceRun, at [3]r3.Vector,
+	ctx context.Context, fs *referenceframe.FrameSystem, run *forceRun, at []r3.Vector,
 	orientation spatialmath.Orientation, zDown float64,
 ) (*touchPlane, error) {
 	cfg := d.cfg.TouchOff.withDefaults()
-	var found [3]r3.Vector
+	found := make([]r3.Vector, len(at))
 	for i, p := range at {
 		z, err := d.touchOne(ctx, fs, run, p, orientation, zDown, cfg)
 		if err != nil {
-			return nil, fmt.Errorf("touch-off %d of 3 at (%.1f, %.1f): %w", i+1, p.X, p.Y, err)
+			return nil, fmt.Errorf("touch-off %d of %d at (%.1f, %.1f): %w", i+1, len(at), p.X, p.Y, err)
 		}
 		found[i] = r3.Vector{X: p.X, Y: p.Y, Z: z}
 	}
-	plane, err := planeThrough(found)
+	plane, err := fitPlane(found)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +363,12 @@ func (d *drawer) touchOff(
 		return nil, fmt.Errorf("the touches fit a plane sloping %.2f mm per 100 mm, more than touch_off.max_tilt_mm_per_100mm (%g); "+
 			"check the paper is flat and nothing was under the pen", 100*plane.tilt(), cfg.MaxTiltPer100MM)
 	}
-	d.logger.Infof("drawer: touched off at z %.2f, %.2f, %.2f; paper slopes %.2f mm per 100 mm",
-		found[0].Z, found[1].Z, found[2].Z, 100*plane.tilt())
+	zs := make([]string, len(found))
+	for i, f := range found {
+		zs[i] = fmt.Sprintf("%.2f", f.Z)
+	}
+	d.logger.Infof("drawer: touched off at z %s; paper slopes %.2f mm per 100 mm, bumps up to %.2f mm",
+		strings.Join(zs, ", "), 100*plane.tilt(), plane.maxBump())
 	return plane, nil
 }
 
@@ -394,10 +507,14 @@ func (d *drawer) paperPlane(
 		return d.touched.plane, nil
 	}
 	corner := paper.corner.Point()
-	var at [3]r3.Vector
-	for i, p := range touchPointsFor(polylines, startAt) {
+	n := d.cfg.TouchOff.withDefaults().Points
+	if paper.touchPoints > 0 {
+		n = paper.touchPoints
+	}
+	var at []r3.Vector
+	for _, p := range touchPointsN(polylines, startAt, n) {
 		x, y := paperToWorld(corner, paper.across, p)
-		at[i] = r3.Vector{X: x, Y: y}
+		at = append(at, r3.Vector{X: x, Y: y})
 	}
 	plane, err := d.touchOff(ctx, fs, run, at, paper.corner.Orientation(), zDown)
 	if err != nil {
