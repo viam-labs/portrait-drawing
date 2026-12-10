@@ -154,6 +154,8 @@ type surface struct {
 	// stroke caps the arm on the paper, in degrees; held with the surface so a
 	// drawing resumes at the speed it started at.
 	stroke strokeLimits
+	// touchPoints, when set, is how many touches this drawing's touch-off makes.
+	touchPoints int
 }
 
 type strokeLimits struct{ speed, acceleration float64 }
@@ -547,6 +549,23 @@ type drawArgs struct {
 	// configured caps for this drawing.
 	StrokeSpeedDegsPerSec              float64 `json:"stroke_speed_degs_per_sec,omitempty"`
 	StrokeAccelerationDegsPerSecPerSec float64 `json:"stroke_acceleration_degs_per_sec_per_sec,omitempty"`
+	// TouchPoints overrides touch_off.points for this drawing.
+	TouchPoints int `json:"touch_points,omitempty"`
+}
+
+func parseTouchPoints(payload any) (int, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, fmt.Errorf("marshal payload: %w", err)
+	}
+	var args drawArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return 0, fmt.Errorf("parse payload: %w", err)
+	}
+	if args.TouchPoints != 0 && (args.TouchPoints < 3 || args.TouchPoints > maxTouchPoints) {
+		return 0, fmt.Errorf("touch_points must be 3 to %d, got %d", maxTouchPoints, args.TouchPoints)
+	}
+	return args.TouchPoints, nil
 }
 
 func (d *drawer) configuredStroke() strokeLimits {
@@ -1060,6 +1079,9 @@ func (d *drawer) draw(parent context.Context, payload any) (map[string]any, erro
 		return nil, fmt.Errorf("drawer: %w", err)
 	}
 	paper.stroke = limits.or(d.configuredStroke())
+	if paper.touchPoints, err = parseTouchPoints(payload); err != nil {
+		return nil, fmt.Errorf("drawer: %w", err)
+	}
 	ctx, release, err := d.acquireDrawSlot(parent)
 	if err != nil {
 		return nil, err

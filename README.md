@@ -224,6 +224,7 @@ sheet keeps its plane.
 | `step_mm`, `fine_step_mm` | number | no | Steps before and after the pen first feels the paper. Default 0.2 and 0.05. |
 | `max_depth_mm` | number | no | How far below the configured height a touch may go before it gives up. Default 1.5. |
 | `max_tilt_mm_per_100mm` | number | no | The steepest plane the touches may fit before the drawing is refused as a sheet lying on something. Default 1. The top card of a spring-loaded stack held down at one end by a feed roller slopes by design; on armfarm07's card dispenser that is about 4. |
+| `points` | int | no | How many touches. Three fix a plane. More, up to 12, follow a surface that rises and falls between them, such as a tag lying over strips of mounting tape: the drawing goes on a least-squares plane through them plus each touch's height off it, blended between touches. Each costs about 3 s. Default 3; a `draw` may carry its own as `touch_points`. |
 
 It needs `force_guard`. The arm crosses between touches 40 mm above the paper
 and comes straight down to each, since a free move that also descends can dip
@@ -630,6 +631,7 @@ tray say, and the writer carries its corners into every draw.
 | `font` | string | no | TTF family for `outline`. Default tries Helvetica, then its metric-compatible clones. |
 | `spacing_mm` | number | no | Spacing of the points along each stroke. Default `2`. |
 | `stroke_speed_degs_per_sec`, `stroke_acceleration_degs_per_sec_per_sec` | number | no | Sent with each write's draw, in place of the drawer's: lettering wants slower, steadier strokes than a portrait. |
+| `touch_points` | int | no | Sent with each write's draw: how many touches the drawer's touch-off makes before each name, in place of its own. More follow a tag lying unevenly, such as over strips of tape, without slowing portraits. 3 to 12; 0 leaves the drawer's. |
 
 One drawer serves both surfaces. The queue pauses a portrait before a tag is
 written, the writer draws on the card through the same drawer, and the drawer
