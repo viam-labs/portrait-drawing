@@ -808,9 +808,21 @@ visitor their portrait is ready.
 
 Finds portrait cards and name tags lying on the drawing mat, from a camera
 photo taken at one survey pose, and returns each as a `paper` the drawer's
-`draw` verb takes. Cards are told from tags by colour: a card is white all
-over, a tag is a coloured label inside a white border, whatever the colour.
-A tag reads the way its Viam logo does, wherever the logo sits on the label.
+`draw` verb takes. Cards are told from tags by the first of these that can
+say:
+
+1. **Size**, once calibrated: a tag's backing is about 88 x 60 mm, a card
+   102 x 152 mm (both from the configured sizes). A sheet that measures as
+   neither goes on to the next test.
+2. **The Viam logo**: a sheet with it printed on is a tag. One without may
+   still be a tag of a design that lacks it.
+3. **Colour**: a card is white all over, a tag a coloured label inside a white
+   border, whatever the colour.
+
+So a white-label tag needs a calibration or the logo; `look`, which runs
+uncalibrated, finds it only by its logo. Each sheet's `kind_by` says which test
+settled it. A tag reads the way its logo does, wherever the logo sits on the
+label.
 
 Pixels become arm positions through a homography fitted by `calibrate`: the
 drawer draws a small cross at each of `calibration_points` on paper laid over
@@ -844,6 +856,7 @@ calibration too, which then takes the offset into account.
 | `camera` | string | **yes** | The camera that photographs the mat. |
 | `source_name` | string | no | Which of the camera's images to use when it returns several, such as a RealSense's `color`. |
 | `survey_pose` | string | no | An `erh:vmodutils:arm-position-saver` switch the arm goes to before every photo, so the camera sees the mat from where it was calibrated. |
+| `settle_sec` | number | no | Seconds to wait after reaching `survey_pose` before taking the photo, so the camera's exposure settles. A photo taken straight away comes back overexposed, with pen ink too pale to tell a written tag or card from a fresh one. Default 1; 0 does not wait. |
 | `view_camera` | string | no | A `viam:frame-buffer:camera` that each `look` and `find` shows its photo on, with the mat outlined in blue, fresh sheets green, used ones red, near-misses yellow and labelled why, and a dot on each sheet's first corner. Open it in the CONTROL tab. |
 | `drawer` | string | for `calibrate` | The drawer that draws the calibration crosses. |
 | `tool_orientation` | orientation | **yes** | The pen-down orientation every returned paper carries. |
@@ -853,7 +866,7 @@ calibration too, which then takes the offset into account.
 | `near` | position | no | What "nearest" means when sorting sheets. Default the arm's base. |
 | `card_width_mm`, `card_height_mm` | number | no | Default 101.6 x 152.4 (4 x 6 in). |
 | `name_tag_width_mm`, `name_tag_height_mm` | number | no | The label's writing area, inside its white backing. Default 82 x 53. |
-| `max_size_error_mm` | number | no | How far a sheet's measured size may be from its kind's before it is rejected as something else. Default 10. |
+| `max_size_error_mm` | number | no | How far a sheet's measured size may be from its kind's: within it, size alone decides the kind; outside it for the kind chosen, the sheet is rejected as something else. Default 10. |
 
 ### `look`
 
@@ -880,7 +893,7 @@ for sheets, and why.
 | `include_used` | bool | Also return sheets that already have ink on them. |
 | `near` | position | Overrides the configured `near` for this call. |
 
-Returns `sheets`, nearest first, each with `kind`, `used`, `center`,
+Returns `sheets`, nearest first, each with `kind`, `kind_by`, `used`, `center`,
 `distance_mm`, `measured_mm`, and a `paper` ready for the drawer's `draw`:
 
 ```json

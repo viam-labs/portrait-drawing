@@ -49,6 +49,7 @@ const (
 	defaultTagHeightMM    = 53.0
 	defaultMaxSizeErrorMM = 10.0
 	defaultCrossMM        = 10.0
+	defaultSettleSec      = 1.0
 	// surveyPosition is arm-position-saver's "go to" position.
 	surveyPosition = 2
 	// minCalibrationPoints is what a homography needs, plus spares so a bad
@@ -65,6 +66,10 @@ type Config struct {
 	// SurveyPose is an arm-position-saver switch the arm goes to before every
 	// photo, so the camera always sees the mat from where it was calibrated.
 	SurveyPose string `json:"survey_pose,omitempty"`
+	// SettleSec is how long to wait after reaching survey_pose before taking
+	// the photo: a frame grabbed straight away comes back overexposed, with
+	// pen ink too pale to count. Unset is defaultSettleSec; 0 does not wait.
+	SettleSec *float64 `json:"settle_sec,omitempty"`
 	// ViewCamera is a viam:frame-buffer:camera each look and find shows its
 	// photo on, with what it found drawn over it.
 	ViewCamera string `json:"view_camera,omitempty"`
@@ -115,6 +120,9 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 			return nil, nil, fmt.Errorf("%s must be >= 0 (0 uses the default), got %g", name, v)
 		}
 	}
+	if cfg.SettleSec != nil && *cfg.SettleSec < 0 {
+		return nil, nil, fmt.Errorf("settle_sec must be >= 0, got %g", *cfg.SettleSec)
+	}
 	if n := len(cfg.CalibrationPoints); n > 0 && n < minCalibrationPoints {
 		return nil, nil, fmt.Errorf("calibration_points needs at least %d points, got %d", minCalibrationPoints, n)
 	}
@@ -146,6 +154,9 @@ func (cfg *Config) applyDefaults() {
 	def(&cfg.NameTagHeightMM, defaultTagHeightMM)
 	def(&cfg.MaxSizeErrorMM, defaultMaxSizeErrorMM)
 	def(&cfg.CrossMM, defaultCrossMM)
+	if cfg.SettleSec == nil {
+		cfg.SettleSec = new(defaultSettleSec)
+	}
 }
 
 type imager interface {
@@ -190,6 +201,7 @@ type paperFinder struct {
 	cfg         *Config
 	camera      imager
 	survey      mover
+	wait        func(ctx context.Context, d time.Duration) error
 	drawer      commander
 	view        commander
 	run         runner
@@ -261,6 +273,7 @@ func newWithClients(
 	}
 	f := &paperFinder{
 		name: name, logger: logger, cfg: cfg, camera: cam, survey: survey, drawer: drawer, run: run,
+		wait:        sleep,
 		orientation: orientation,
 		calPath:     filepath.Join(dataDir, name.ShortName()+".calibration.json"),
 	}
@@ -328,6 +341,9 @@ func (f *paperFinder) photo(ctx context.Context) ([]byte, error) {
 		if err := f.survey.SetPosition(ctx, surveyPosition, nil); err != nil {
 			return nil, fmt.Errorf("go to survey_pose %q: %w", f.cfg.SurveyPose, err)
 		}
+		if err := f.wait(ctx, time.Duration(*f.cfg.SettleSec*float64(time.Second))); err != nil {
+			return nil, err
+		}
 	}
 	var filter []string
 	if f.cfg.SourceName != "" {
@@ -349,6 +365,20 @@ func (f *paperFinder) photo(ctx context.Context) ([]byte, error) {
 	return nil, fmt.Errorf("camera %q returned no colour image", f.cfg.Camera)
 }
 
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 type findArgs struct {
 	// Kind is "card" or "name_tag"; empty returns both.
 	Kind        string     `json:"kind,omitempty"`
@@ -359,6 +389,7 @@ type findArgs struct {
 // pySheet is one sheet as find_paper.py reports it, in pixels.
 type pySheet struct {
 	Kind        string       `json:"kind"`
+	KindBy      string       `json:"kind_by"`
 	Used        bool         `json:"used"`
 	CornersPx   [][2]float64 `json:"corners_px"`
 	Strokes     *int         `json:"strokes,omitempty"`
@@ -426,10 +457,14 @@ func (f *paperFinder) detect(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.view == nil {
-		return f.run(ctx, img, "sheets")
+	args, err := f.sheetsArgs()
+	if err != nil {
+		return nil, err
 	}
-	stdout, err := f.run(ctx, img, "sheets", "--annotate")
+	if f.view == nil {
+		return f.run(ctx, img, args...)
+	}
+	stdout, err := f.run(ctx, img, append(args, "--annotate")...)
 	if err != nil {
 		return nil, err
 	}
@@ -445,6 +480,25 @@ func (f *paperFinder) detect(ctx context.Context) ([]byte, error) {
 		}
 	}
 	return stdout, nil
+}
+
+// sheetsArgs is the sheets subcommand, with what it needs to tell cards from
+// tags by size once there is a calibration to measure them with.
+func (f *paperFinder) sheetsArgs() ([]string, error) {
+	if f.cal == nil {
+		return []string{"sheets"}, nil
+	}
+	backing := 2 * defaultBackingMarginMM
+	sizes, err := json.Marshal(map[string]any{
+		"homography":   f.cal.Homography,
+		"card_mm":      []float64{f.cfg.CardWidthMM, f.cfg.CardHeightMM},
+		"name_tag_mm":  []float64{f.cfg.NameTagWidthMM + backing, f.cfg.NameTagHeightMM + backing},
+		"max_error_mm": f.cfg.MaxSizeErrorMM,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return []string{"sheets", "--sizes", string(sizes)}, nil
 }
 
 // look shows what the finder sees, in pixels, without needing a calibration.
@@ -521,6 +575,7 @@ func (f *paperFinder) place(s pySheet, near r3.Vector) (map[string]any, string) 
 	vec := func(v r3.Vector) map[string]any { return map[string]any{"x": v.X, "y": v.Y, "z": v.Z} }
 	out := map[string]any{
 		"kind":        s.Kind,
+		"kind_by":     s.KindBy,
 		"used":        s.Used,
 		"center":      vec(r3.Vector{X: centre.X, Y: centre.Y, Z: z}),
 		"distance_mm": math.Hypot(centre.X-near.X, centre.Y-near.Y),
