@@ -147,7 +147,7 @@ before the pen is all the way down, and it pushes back harder once it is there.
 | `max_force` | number | **yes** | The limit while the pen is on the paper, in the sensor's own units, measured from the baseline below. Set it a little above the most you see in a normal drawing. |
 | `contact_force` | number | **yes** | The limit while the pen is more than `contact_margin_mm` above the paper, where a bare tip touches nothing. Set it above what the sensor reads while the arm travels with the pen lifted. |
 | `contact_margin_mm` | number | no | How far above the paper the early-contact check ends. Defaults to 2, and must be less than `lift_off_z_mm`. |
-| `retreat_pose` | string | no | An `erh:vmodutils:arm-position-saver` switch the arm goes to after the guard stops a drawing, somewhere a person can reach the pen to take the cap off, and after every finished drawing, so the sheet can be taken. Without it the arm goes to `home_pose`. |
+| `retreat_pose` | string | no | An `erh:vmodutils:arm-position-saver` switch the arm goes to after every finished drawing, so the sheet can be taken. Without it the arm goes to `home_pose`. A drawing that stops on a failure goes to `home_pose` instead. |
 
 A wrist sensor reads the weight of the pen holder and its own bias even with
 nothing touching — tens of newtons is normal. So every draw and every `resume`
@@ -167,7 +167,7 @@ the arm's controller if the sensor latched an overload.
 The sensor is polled every 20 ms through every move of a drawing. Each descent
 is made in two moves, down to the margin and then onto the paper, so the limit
 changes at a known height. When a limit is passed the arm stops, lifts the pen
-straight up, and goes to `retreat_pose`, or else the rest pose. `status` then reports the job as
+straight up, and goes to `home_pose`, or `retreat_pose` without one. So does any other failure mid-drawing, a touch-off refused for its slope included. `status` then reports the job as
 `failed` with a `fault` that says which limit was passed, and it stays
 resumable: `resume` redraws the stroke that tripped.
 

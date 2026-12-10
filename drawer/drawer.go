@@ -1308,7 +1308,7 @@ func (d *drawer) executeDraw(ctx context.Context, polylines []Polyline, startAt 
 		if err != nil {
 			wrapped := fmt.Errorf("drawer: %w", err)
 			// Whatever stopped it, a touch-off leaves the pen over the paper:
-			// lift it and park, so the arm isn't left hovering mid-job.
+			// lift it and send the arm home, not left hovering mid-job.
 			if ctx.Err() == nil {
 				if retreatErr := d.retreat(ctx, fs, zUp, orientation); retreatErr != nil {
 					d.logger.Warnf("drawer: retreat after a touch-off stopped: %v", retreatErr)
@@ -1357,10 +1357,8 @@ func (d *drawer) executeDraw(ctx context.Context, polylines []Polyline, startAt 
 				d.setPhase(phaseCanceled)
 				return nil, wrapped
 			}
-			if guardStopped(err) {
-				if retreatErr := d.retreat(ctx, fs, zUp, orientation); retreatErr != nil {
-					d.logger.Warnf("drawer: retreat after the force guard stopped: %v", retreatErr)
-				}
+			if retreatErr := d.retreat(ctx, fs, zUp, orientation); retreatErr != nil {
+				d.logger.Warnf("drawer: retreat after the drawing stopped: %v", retreatErr)
 			}
 			if ctx.Err() != nil {
 				d.setPhase(phaseCanceled)

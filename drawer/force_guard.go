@@ -341,8 +341,9 @@ func (d *drawer) forceBaseline(ctx context.Context, fs *referenceframe.FrameSyst
 	return d.forceGuard.measureBaseline(ctx)
 }
 
-// retreat lifts the pen straight up from wherever the guard stopped it and
-// parks the arm, so the marker is clear of the paper and within reach.
+// retreat lifts the pen straight up from wherever a drawing stopped and sends
+// the arm home, out of the way of whoever comes to see why, or to retreat_pose
+// without a home_pose.
 func (d *drawer) retreat(ctx context.Context, fs *referenceframe.FrameSystem, zUp float64, orientation spatialmath.Orientation) error {
 	armName := d.arm.Name().Name
 	joints, err := d.arm.JointPositions(ctx, nil)
@@ -365,6 +366,9 @@ func (d *drawer) retreat(ctx context.Context, fs *referenceframe.FrameSystem, zU
 		if err := d.planAndExecute(ctx, fs, spatialmath.NewPose(at, orientation), d.constraints(true)); err != nil {
 			return fmt.Errorf("lift the pen: %w", err)
 		}
+	}
+	if d.hasRestPose() {
+		return d.goToRestPose(ctx, fs)
 	}
 	return d.park(ctx, fs)
 }
