@@ -121,6 +121,17 @@ func TestBuildCLIArgs(t *testing.T) {
 	test.That(t, args, test.ShouldNotContainSubstring, "--stroke-font")
 }
 
+func TestUnknownStrokeFontFallsBackToDefault(t *testing.T) {
+	cfg := cardConfig()
+	cfg.StrokeFont = "timesroman"
+	_, _, err := cfg.Validate("")
+	test.That(t, err, test.ShouldBeNil)
+
+	w, _ := newTestWriter(t, cfg, &fakeDrawer{}, "", nil)
+	args := strings.Join(w.buildCLIArgs(&writeArgs{Text: "Ada"}, w.cfg.paper()), " ")
+	test.That(t, args, test.ShouldNotContainSubstring, "--stroke-font")
+}
+
 func TestWriteDrawsAndBlocksOnDrawer(t *testing.T) {
 	cfg := cardConfig()
 	cfg.PaperTopRightCorner = &r3.Vector{X: 100, Y: 135.9, Z: 20}

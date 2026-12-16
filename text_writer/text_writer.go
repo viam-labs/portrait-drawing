@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,16 @@ import (
 
 // Model is the text-writer service.
 var Model = resource.NewModel("viam", "portrait-drawing", "text-writer")
+
+// The faces Hershey-Fonts ships; python/test_text_to_polylines.py fails if the lists differ.
+// The layout script exits on an unknown font, which would fail every write.
+var strokeFonts = []string{
+	"astrology", "cursive", "cyrilc_1", "cyrillic", "futural", "futuram",
+	"gothgbt", "gothgrt", "gothiceng", "gothicger", "gothicita", "gothitt",
+	"greek", "greekc", "greeks", "japanese", "markers", "mathlow", "mathupp",
+	"meteorology", "music", "rowmand", "rowmans", "rowmant", "scriptc", "scripts",
+	"symbolic", "timesg", "timesi", "timesib", "timesr", "timesrb",
+}
 
 func init() {
 	resource.RegisterService(generic.API, Model,
@@ -194,6 +205,11 @@ func newTextWriter(
 func newWithClients(name resource.Name, logger logging.Logger, cfg *Config, drawer commander, run runner) *textWriter {
 	if cfg.Fill == 0 {
 		cfg.Fill = defaultFill
+	}
+	if cfg.StrokeFont != "" && !slices.Contains(strokeFonts, cfg.StrokeFont) {
+		logger.Errorf("text-writer: unknown stroke_font %q, writing in the default face; available: %s",
+			cfg.StrokeFont, strings.Join(strokeFonts, ", "))
+		cfg.StrokeFont = ""
 	}
 	if cfg.PaperTopLeftCorner != nil {
 		cfg.paper().CheckTopEdge(logger, "paper_")

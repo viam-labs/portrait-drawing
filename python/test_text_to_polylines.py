@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +79,13 @@ def test_empty_text_is_refused(text):
 def test_unknown_stroke_font_is_refused():
     with pytest.raises(TextError, match="unknown stroke font"):
         text_polylines("Ada", W, H, stroke_font="nope")
+
+
+def test_go_text_writer_knows_every_stroke_font():
+    from HersheyFonts import HersheyFonts
+    go = (Path(__file__).parents[1] / "text_writer" / "text_writer.go").read_text()
+    listed = re.search(r"var strokeFonts = \[\]string\{(.*?)\n\}", go, re.S).group(1)
+    assert sorted(re.findall(r'"(\w+)"', listed)) == sorted(HersheyFonts().default_font_names)
 
 
 def test_cli_prints_json():
