@@ -37,7 +37,7 @@ func (f *fakeDrawer) DoCommand(_ context.Context, cmd map[string]any) (map[strin
 	return f.resp, f.err
 }
 
-const layoutJSON = `{"polylines": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "font": "cursive (single-stroke)", "cap_mm": 7.2}`
+const layoutJSON = `{"polylines": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "font": "timesi (single-stroke)", "cap_mm": 7.2}`
 
 func newTestWriter(t *testing.T, cfg *Config, drawer *fakeDrawer, out string, runErr error) (*textWriter, *[]string) {
 	t.Helper()
@@ -142,7 +142,7 @@ func TestWriteDrawsAndBlocksOnDrawer(t *testing.T) {
 	test.That(t, corner["orientation"].(map[string]any)["type"], test.ShouldEqual, "ov_degrees")
 	test.That(t, resp["polylines_total"], test.ShouldEqual, 2)
 	test.That(t, resp["total_points"], test.ShouldEqual, 4)
-	test.That(t, resp["font"], test.ShouldEqual, "cursive (single-stroke)")
+	test.That(t, resp["font"], test.ShouldEqual, "timesi (single-stroke)")
 	_, hasPolylines := resp["polylines"]
 	test.That(t, hasPolylines, test.ShouldBeFalse)
 }

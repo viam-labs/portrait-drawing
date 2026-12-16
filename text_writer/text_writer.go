@@ -56,7 +56,7 @@ type Config struct {
 	// CapHeightMM fixes the capital height instead. Text that would overflow
 	// the card at that height is refused rather than drawn off the edge.
 	CapHeightMM float64 `json:"cap_height_mm,omitempty"`
-	// StrokeFont is a Hershey single-stroke face. Default "cursive".
+	// StrokeFont is a Hershey single-stroke face. Default "timesi".
 	StrokeFont string `json:"stroke_font,omitempty"`
 	// Outline traces TTF outlines from Font instead of a stroke font, which
 	// draws hollow letters.

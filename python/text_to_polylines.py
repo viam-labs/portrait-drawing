@@ -7,8 +7,9 @@ running down the card, the same frame the drawer's `draw` verb takes.
 Two kinds of font, and they draw differently. A TTF describes the *boundary*
 of each letter, so tracing it draws hollow outlines. A Hershey stroke font is
 the centreline, the path a pen would take, so it is the default here: one
-pass per stroke, no retracing. The default face is the joined-up "cursive",
-with the pen kept down between letters so a word is one stroke.
+pass per stroke, no retracing. The default face is "timesi", Hershey's Times
+Italic. In a script face such as "cursive" the pen is kept down between
+letters so a word is one stroke.
 
     python3 text_to_polylines.py --text "Ada Lovelace" --width-mm 85.9 --height-mm 59.2
 """
@@ -22,9 +23,9 @@ import sys
 # the honest stand-in. DejaVu is last because its letterforms visibly differ.
 FONT_CHAIN = ["Helvetica", "Nimbus Sans", "Liberation Sans", "DejaVu Sans"]
 
-# "cursive" is a joined-up script face, the handwriting look a name tag wants.
-# "futural" is Hershey Simplex, a plain sans; "rowmans"/"timesr" are seriffed.
-DEFAULT_STROKE_FONT = "cursive"
+# "timesi" is Hershey's Times Italic and "timesr" its upright; "rowmans" is a
+# lighter serif, "futural" (Hershey Simplex) a plain sans, "cursive" a script.
+DEFAULT_STROKE_FONT = "timesi"
 
 # Join tolerance as a fraction of cap height: closes the gaps between letters
 # in a script face while leaving word spaces (about a third of the cap) alone.

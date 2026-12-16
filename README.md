@@ -625,7 +625,7 @@ tray say, and the writer carries its corners into every draw.
 | `paper_width_mm`, `paper_height_mm` | number | with the corner | The card. |
 | `fill` | number | no | Fraction of the card the text fills on whichever axis binds first. Default `0.8`. A long name is limited by the card's width, a short one by its height. |
 | `cap_height_mm` | number | no | Fix the capital height instead of filling. Text that would overflow the card at that height is refused rather than drawn off the edge. |
-| `stroke_font` | string | no | A single-stroke [Hershey](https://en.wikipedia.org/wiki/Hershey_fonts) face. Default `cursive`, a joined-up script; `futural` is a plain sans, `rowmans` and `timesr` are seriffed. |
+| `stroke_font` | string | no | A single-stroke [Hershey](https://en.wikipedia.org/wiki/Hershey_fonts) face. Default `timesi`, Hershey's Times Italic; `timesr` is its upright, `rowmans` a lighter serif, `futural` a plain sans, `cursive` a joined-up script. |
 | `join` | bool | no | Keep the pen down between the letters of a script face, so a word is one stroke. Default true. Word spaces stay as lifts. |
 | `outline` | bool | no | Trace TTF outlines from `font` instead of a stroke font. A TTF describes the boundary of each letter, so this draws hollow letters, at three times the points. |
 | `font` | string | no | TTF family for `outline`. Default tries Helvetica, then its metric-compatible clones. |
