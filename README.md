@@ -392,7 +392,7 @@ without the `paper_` prefix:
 ```
 
 This is how the [`text-writer`](#viamportrait-drawingtext-writer) puts a name
-on a card beside the portrait paper.
+on a name tag beside the portrait paper.
 
 ### `status`
 
@@ -598,31 +598,24 @@ lays the text out as polylines in card-local mm, hands them to the drawer's
 pen up. That blocking contract is what the reception queue's `name_tag_writer`
 expects, so this service is the one to name there.
 
-The card is the writer's own surface. The drawer's paper stays where portraits
-go; the card sits in a second workspace under the same arm, a feeder's output
-tray say, and the writer carries its corners into every draw.
+The card is a name tag on the mat, wherever it lies. Before each write the
+writer asks its `paper_finder` for the nearest blank name tag and carries that
+tag's corners into the draw; the drawer's paper stays where portraits go. With
+no blank tag on the mat the write is refused. There is no taught card position.
 
 ### Configuration
 
 ```json
 {
   "drawer": "drawer",
-  "paper_top_left_corner": {
-    "translation": { "x": 120, "y": -260, "z": 266 },
-    "orientation": { "type": "ov_degrees", "value": { "x": 0, "y": 0, "z": -1, "th": 0 } }
-  },
-  "paper_top_right_corner": { "x": 120, "y": -174.1, "z": 266 },
-  "paper_width_mm": 85.9,
-  "paper_height_mm": 59.2
+  "paper_finder": "paper-finder"
 }
 ```
 
 | Attribute | Type | Required | Description |
 |---|---|---|---|
 | `drawer` | string | **yes** | The `drawer` whose arm writes the card. |
-| `paper_top_left_corner` | pose | **yes**, unless every write carries a `paper` | The tool pose with the pen tip on the card's top-left corner, as its reader sees it. Taught the same way as the drawer's; see [Which corner is top-left](#which-corner-is-top-left). |
-| `paper_top_right_corner` | position | no | Where the pen tip touches the card's top-right corner. Sets which way the text runs; without it the card runs along the arm's +X. |
-| `paper_width_mm`, `paper_height_mm` | number | with the corner | The card. |
+| `paper_finder` | string | **yes** | The [`paper-finder`](#viamportrait-drawingpaper-finder) that picks the name tag for each write that carries no `paper`. |
 | `fill` | number | no | Fraction of the card the text fills on whichever axis binds first. Default `0.8`. A long name is limited by the card's width, a short one by its height. |
 | `cap_height_mm` | number | no | Fix the capital height instead of filling. Text that would overflow the card at that height is refused rather than drawn off the edge. |
 | `stroke_font` | string | no | A single-stroke [Hershey](https://en.wikipedia.org/wiki/Hershey_fonts) face. Default `timesi`, Hershey's Times Italic; `timesr` is its upright, `rowmans` a lighter serif, `futural` a plain sans, `cursive` a joined-up script. A name Hershey-Fonts does not ship logs an error and writes in the default. |
@@ -635,12 +628,10 @@ tray say, and the writer carries its corners into every draw.
 
 One drawer serves both surfaces. The queue pauses a portrait before a tag is
 written, the writer draws on the card through the same drawer, and the drawer
-returns to its rest pose after each. Nothing moves the card into place: the
-geometry assumes the next card is wherever the last one was, which is what a
-card feeder provides.
+returns to its rest pose after each.
 
-Sizing is in the writer's hands rather than the caller's because the card is
-fixed and the names are not: with `fill`, "Ada Lovelace" and "Al" each take as
+Sizing is in the writer's hands rather than the caller's because the tag's
+size is fixed and the names are not: with `fill`, "Ada Lovelace" and "Al" each take as
 much of the card as they can, which is not the same height.
 
 ### `write`
@@ -654,7 +645,7 @@ much of the card as they can, which is not the same height.
 | `text` | string | What to write. Required. |
 | `cap_height_mm`, `fill` | number | Override the configured sizing for this call. |
 | `preview` | bool | Lay the text out and return the polylines without drawing. |
-| `paper` | object | The card to write on this time instead of the configured one, in the drawer's `paper` form; the queue sends the name tag its `paper_finder` found. |
+| `paper` | object | The card to write on this time instead of one the writer's `paper_finder` would pick, in the drawer's `paper` form. The queue sends the name tag its own `paper_finder` found, which no other job holds; a bare `write` takes the nearest blank tag without that check. |
 
 Returns the drawer's response plus the layout: `font`, `cap_mm`, the inked
 `bbox_w_mm` x `bbox_h_mm`, and `polylines_total`. A drawer that is paused
@@ -699,7 +690,7 @@ just do one job when asked.
 | `name_tag_command` | object | no | The DoCommand sent to `name_tag_writer`; every `{name}` in a string value is replaced with the visitor's name. Default `{"write": {"text": "{name}"}}`. |
 | `paper_width_mm`, `paper_height_mm`, `margin_mm` | number | no | Portrait paper geometry, which must match the drawer's. Default a 4×6 in card with an 8 mm margin. |
 | `state_file` | string | no | Where jobs are saved. Default a file named after the service in `$VIAM_MODULE_DATA`. |
-| `paper_finder` | string | no | A `paper-finder` that picks a blank sheet off the mat for each job. See [Sheets on a mat](#sheets-on-a-mat). Without it, jobs go on the drawer's and the writer's own fixed surfaces. |
+| `paper_finder` | string | no | A `paper-finder` that picks a blank sheet off the mat for each job. See [Sheets on a mat](#sheets-on-a-mat). Without it, portraits go on the drawer's own fixed paper and the writer finds each name tag itself. |
 | `card_dispenser` | object | no | Portraits are drawn on the top card of a card dispenser, the drawer's own paper, and the card is then fed out, bringing up the next: `{"motor": "feed-motor", "feed_sec": 2.5, "back_sec": 0.3, "power": 1, "paper_width_mm": 86.3, "paper_height_mm": 120.5, "margin_mm": 2, "enabled": true}`. The motor runs forward for `feed_sec` to push the drawn card out, then backward for `back_sec` to pull back the next card, which friction drags a little way out with it, then stops. `power` defaults to 1: less does not push a card all the way out. A motor on a remote part goes by its own name (`feed-motor`), not `remote:feed-motor`. The paper size and margin size portraits for the box's drawing area, in place of the queue's own, which stay for the mat. Set `enabled` to false to put portraits back on the mat with `paper_finder` while keeping the motor's settings. Name tags use `paper_finder` either way. If a feed fails, portraits wait for `resume` and `status` reports `needs_paper` for `card` with the error. `{"feed_card": {}}` runs one feed by hand, to clear a spoiled card or tune the timing; it refuses while a job is being drawn. |
 
 ### Sheets on a mat
@@ -731,8 +722,8 @@ pen to change. It stops the arm where it is, without finishing the stroke or
 the letter, and nothing starts until `resume`.
 
 - **A name tag or text card it interrupts goes back to the front** of the
-  queue, queued rather than failed. Its sheet may be part-written: with
-  `paper_finder` it gets a fresh one; without, swap the card before `resume`.
+  queue, queued rather than failed. Its sheet may be part-written, so
+  it gets a fresh one.
 - **A portrait it interrupts is `paused`** on its own sheet and, on `resume`,
   carries on from the stroke it stopped on, redrawing that stroke from its start.
 - **New jobs still queue**; they just wait.
@@ -786,7 +777,7 @@ drawer's message for a fault pause:
   `retry_job` puts it back — a portrait from the stroke it stopped at, a name tag
   or text card from the start. Text can't resume mid-letter, so a card
   interrupted by a restart is failed rather than rewritten over the partly
-  written card; replace the card before retrying it.
+  written card; a retry goes on a fresh tag.
 
 ### DoCommand
 

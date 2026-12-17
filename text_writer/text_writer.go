@@ -44,23 +44,15 @@ func init() {
 	)
 }
 
-// Config is the text-writer service configuration. The card is its own
-// surface, taught the same way as the drawer's paper, and is sent along with
-// every draw so the drawer's arm writes here while its own paper stays where
-// portraits go. A write may carry its own card instead, such as a name tag the
-// paper finder found; without a configured card, every write must.
+// Config is the text-writer service configuration. Each write goes on the
+// nearest blank name tag the paper finder sees on the mat, sent along with the
+// draw so the drawer's arm writes there while its own paper stays where
+// portraits go. A write may carry its own card instead, as the reception
+// queue's do, since the queue knows which tags its other jobs hold.
 type Config struct {
 	Drawer string `json:"drawer"`
-	// PaperTopLeftCorner is the tool pose with the pen tip on the card's
-	// top-left corner, as its reader sees it. Its orientation is held for the
-	// whole drawing.
-	PaperTopLeftCorner *drawer.PoseConfig `json:"paper_top_left_corner"`
-	// PaperTopRightCorner, when set, is where the pen touches the card's
-	// top-right corner, which fixes which way the text runs. Unset keeps the
-	// card along the arm's +X.
-	PaperTopRightCorner *r3.Vector `json:"paper_top_right_corner,omitempty"`
-	PaperWidthMM        float64    `json:"paper_width_mm"`
-	PaperHeightMM       float64    `json:"paper_height_mm"`
+	// PaperFinder finds the name tag for each write that carries no paper.
+	PaperFinder string `json:"paper_finder"`
 	// Fill is the fraction of the card the text fills on whichever axis binds
 	// first, when no cap height is given. Default 0.8.
 	Fill float64 `json:"fill,omitempty"`
@@ -94,11 +86,8 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	if cfg.Drawer == "" {
 		return nil, nil, resource.NewConfigValidationFieldRequiredError(path, "drawer")
 	}
-	// No card at all is fine, so long as every write brings one; part of one is a mistake.
-	if cfg.PaperTopLeftCorner != nil || cfg.PaperTopRightCorner != nil || cfg.PaperWidthMM != 0 || cfg.PaperHeightMM != 0 {
-		if err := cfg.paper().Validate(path, "paper_"); err != nil {
-			return nil, nil, err
-		}
+	if cfg.PaperFinder == "" {
+		return nil, nil, resource.NewConfigValidationFieldRequiredError(path, "paper_finder")
 	}
 	if cfg.Fill < 0 || cfg.Fill > 1 {
 		return nil, nil, fmt.Errorf("fill must be in (0, 1], got %g", cfg.Fill)
@@ -118,16 +107,7 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	if cfg.Outline && cfg.StrokeFont != "" {
 		return nil, nil, errors.New("outline and stroke_font are exclusive")
 	}
-	return []string{cfg.Drawer}, nil, nil
-}
-
-func (cfg *Config) paper() *drawer.Paper {
-	return &drawer.Paper{
-		TopLeftCorner:  cfg.PaperTopLeftCorner,
-		TopRightCorner: cfg.PaperTopRightCorner,
-		WidthMM:        cfg.PaperWidthMM,
-		HeightMM:       cfg.PaperHeightMM,
-	}
+	return []string{cfg.Drawer, cfg.PaperFinder}, nil, nil
 }
 
 // paperPayload is the card as a plain map, which is what a DoCommand carries.
@@ -172,8 +152,12 @@ type textWriter struct {
 	logger logging.Logger
 	cfg    *Config
 	drawer commander
+	finder commander
 	run    runner
 }
+
+// sheetNameTag is the paper finder's kind for a name tag.
+const sheetNameTag = "name_tag"
 
 func newTextWriter(
 	_ context.Context,
@@ -189,6 +173,10 @@ func newTextWriter(
 	if err != nil {
 		return nil, fmt.Errorf("text-writer: get drawer %q: %w", cfg.Drawer, err)
 	}
+	finder, err := generic.FromProvider(deps, cfg.PaperFinder)
+	if err != nil {
+		return nil, fmt.Errorf("text-writer: get paper_finder %q: %w", cfg.PaperFinder, err)
+	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -199,10 +187,10 @@ func newTextWriter(
 	run := func(ctx context.Context, args ...string) ([]byte, error) {
 		return pyrunner.Run(ctx, logger, pythonBin, scriptPath, args...)
 	}
-	return newWithClients(conf.ResourceName(), logger, cfg, drawer, run), nil
+	return newWithClients(conf.ResourceName(), logger, cfg, drawer, finder, run), nil
 }
 
-func newWithClients(name resource.Name, logger logging.Logger, cfg *Config, drawer commander, run runner) *textWriter {
+func newWithClients(name resource.Name, logger logging.Logger, cfg *Config, drawer, finder commander, run runner) *textWriter {
 	if cfg.Fill == 0 {
 		cfg.Fill = defaultFill
 	}
@@ -211,10 +199,7 @@ func newWithClients(name resource.Name, logger logging.Logger, cfg *Config, draw
 			cfg.StrokeFont, strings.Join(strokeFonts, ", "))
 		cfg.StrokeFont = ""
 	}
-	if cfg.PaperTopLeftCorner != nil {
-		cfg.paper().CheckTopEdge(logger, "paper_")
-	}
-	return &textWriter{name: name, logger: logger, cfg: cfg, drawer: drawer, run: run}
+	return &textWriter{name: name, logger: logger, cfg: cfg, drawer: drawer, finder: finder, run: run}
 }
 
 func (w *textWriter) Name() resource.Name {
@@ -229,7 +214,7 @@ type writeArgs struct {
 	Fill        float64 `json:"fill,omitempty"`
 	// Preview lays the text out and returns the polylines without drawing.
 	Preview bool `json:"preview,omitempty"`
-	// Paper is the card to write on this time, in place of the configured one.
+	// Paper is the card to write on, in place of one the paper finder would pick.
 	Paper *drawer.Paper `json:"paper,omitempty"`
 }
 
@@ -260,15 +245,33 @@ func parseWriteArgs(payload any) (*writeArgs, error) {
 	return &a, nil
 }
 
-// card is the surface this write goes on: its own, or else the configured one.
-func (w *textWriter) card(a *writeArgs) (*drawer.Paper, error) {
+// card is the surface this write goes on: its own, or else the nearest blank
+// name tag the paper finder sees.
+func (w *textWriter) card(ctx context.Context, a *writeArgs) (*drawer.Paper, error) {
 	if a.Paper != nil {
 		return a.Paper, nil
 	}
-	if w.cfg.PaperTopLeftCorner == nil {
-		return nil, errors.New("no card: none is configured and the write did not carry a paper")
+	resp, err := w.finder.DoCommand(ctx, map[string]any{"find": map[string]any{"kind": sheetNameTag}})
+	if err != nil {
+		return nil, fmt.Errorf("find a name tag: %w", err)
 	}
-	return w.cfg.paper(), nil
+	sheets, _ := resp["sheets"].([]any)
+	if len(sheets) == 0 {
+		return nil, errors.New("the paper finder found no blank name tag")
+	}
+	sheet, _ := sheets[0].(map[string]any)
+	raw, err := json.Marshal(sheet["paper"])
+	if err != nil {
+		return nil, fmt.Errorf("marshal found name tag: %w", err)
+	}
+	var tag drawer.Paper
+	if err := json.Unmarshal(raw, &tag); err != nil {
+		return nil, fmt.Errorf("parse found name tag: %w", err)
+	}
+	if err := tag.Validate("", "paper."); err != nil {
+		return nil, fmt.Errorf("found name tag: %w", err)
+	}
+	return &tag, nil
 }
 
 func (w *textWriter) buildCLIArgs(a *writeArgs, card *drawer.Paper) []string {
@@ -327,7 +330,7 @@ func (w *textWriter) write(ctx context.Context, payload any) (map[string]any, er
 	if err != nil {
 		return nil, fmt.Errorf("text-writer: %w", err)
 	}
-	card, err := w.card(a)
+	card, err := w.card(ctx, a)
 	if err != nil {
 		return nil, fmt.Errorf("text-writer: %w", err)
 	}

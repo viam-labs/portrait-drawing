@@ -107,8 +107,9 @@ type Config struct {
 	// service in $VIAM_MODULE_DATA.
 	StateFile string `json:"state_file,omitempty"`
 	// PaperFinder, when set, picks a blank sheet off the mat for each job and
-	// sends it with the draw or write, instead of the drawer's and writer's own
-	// fixed surfaces. Without a sheet the job waits for resume.
+	// sends it with the draw or write, instead of the drawer's own fixed paper
+	// and the tag the writer would find itself. Without a sheet the job waits
+	// for resume.
 	PaperFinder string `json:"paper_finder,omitempty"`
 	// CardDispenser, when set, holds the portrait card: each portrait is drawn
 	// on the drawer's own paper, the top card of the dispenser, and the motor
