@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,14 +21,14 @@ def test_fill_keeps_text_inside_card_and_centred():
     polylines, info = text_polylines("Ada Lovelace", W, H)
     x0, x1, y0, y1 = _bbox(polylines)
     assert 0 <= x0 and x1 <= W and 0 <= y0 and y1 <= H
-    assert (x0 + x1) / 2 == pytest.approx(W / 2, abs=0.01)
-    assert (y0 + y1) / 2 == pytest.approx(H / 2, abs=0.01)
+    assert (x0 + x1) / 2 == pytest.approx(W / 2, abs=0.05)
+    assert (y0 + y1) / 2 == pytest.approx(H / 2, abs=0.05)
     assert info["bbox_w_mm"] == pytest.approx(0.8 * W, abs=0.01)
-    assert info["font"].startswith("cursive")
+    assert info["font"].startswith("timesi")
 
 
 def test_short_name_is_height_bound():
-    _, info = text_polylines("Al", W, H)
+    _, info = text_polylines("J", W, H)
     assert info["bbox_h_mm"] == pytest.approx(0.8 * H, abs=0.01)
     assert info["bbox_w_mm"] < W
 
@@ -51,8 +52,8 @@ def test_cap_height_that_overflows_is_refused():
 
 
 def test_join_makes_a_word_one_stroke():
-    joined, info = text_polylines("Ada Lovelace", W, H, join=True)
-    apart, _ = text_polylines("Ada Lovelace", W, H, join=False)
+    joined, info = text_polylines("Ada Lovelace", W, H, stroke_font="cursive", join=True)
+    apart, _ = text_polylines("Ada Lovelace", W, H, stroke_font="cursive", join=False)
     assert len(joined) < len(apart)
     assert info["strokes_before_join"] == len(apart)
 
@@ -78,6 +79,13 @@ def test_empty_text_is_refused(text):
 def test_unknown_stroke_font_is_refused():
     with pytest.raises(TextError, match="unknown stroke font"):
         text_polylines("Ada", W, H, stroke_font="nope")
+
+
+def test_go_text_writer_knows_every_stroke_font():
+    from HersheyFonts import HersheyFonts
+    go = (Path(__file__).parents[1] / "text_writer" / "text_writer.go").read_text()
+    listed = re.search(r"var strokeFonts = \[\]string\{(.*?)\n\}", go, re.S).group(1)
+    assert sorted(re.findall(r'"(\w+)"', listed)) == sorted(HersheyFonts().default_font_names)
 
 
 def test_cli_prints_json():

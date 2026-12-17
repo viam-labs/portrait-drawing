@@ -63,7 +63,7 @@ func tagPaper(t *testing.T) *drawer.Paper {
 	return a.Paper
 }
 
-const layoutJSON = `{"polylines": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "font": "cursive (single-stroke)", "cap_mm": 7.2}`
+const layoutJSON = `{"polylines": [[[1, 2], [3, 4]], [[5, 6], [7, 8]]], "font": "timesi (single-stroke)", "cap_mm": 7.2}`
 
 func newTestWriter(
 	t *testing.T, cfg *Config, drawer *fakeDrawer, finder *fakeFinder, out string, runErr error,
@@ -142,6 +142,17 @@ func TestBuildCLIArgs(t *testing.T) {
 	test.That(t, args, test.ShouldNotContainSubstring, "--stroke-font")
 }
 
+func TestUnknownStrokeFontFallsBackToDefault(t *testing.T) {
+	cfg := writerConfig()
+	cfg.StrokeFont = "timesroman"
+	_, _, err := cfg.Validate("")
+	test.That(t, err, test.ShouldBeNil)
+
+	w, _ := newTestWriter(t, cfg, &fakeDrawer{}, tagOnTheMat(), "", nil)
+	args := strings.Join(w.buildCLIArgs(&writeArgs{Text: "Ada"}, tagPaper(t)), " ")
+	test.That(t, args, test.ShouldNotContainSubstring, "--stroke-font")
+}
+
 func TestWriteFindsATagAndBlocksOnDrawer(t *testing.T) {
 	fake := &fakeDrawer{resp: map[string]any{"total_points": 4}}
 	finder := tagOnTheMat()
@@ -164,7 +175,7 @@ func TestWriteFindsATagAndBlocksOnDrawer(t *testing.T) {
 	test.That(t, corner["orientation"].(map[string]any)["type"], test.ShouldEqual, "ov_degrees")
 	test.That(t, resp["polylines_total"], test.ShouldEqual, 2)
 	test.That(t, resp["total_points"], test.ShouldEqual, 4)
-	test.That(t, resp["font"], test.ShouldEqual, "cursive (single-stroke)")
+	test.That(t, resp["font"], test.ShouldEqual, "timesi (single-stroke)")
 	_, hasPolylines := resp["polylines"]
 	test.That(t, hasPolylines, test.ShouldBeFalse)
 }
