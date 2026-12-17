@@ -42,6 +42,9 @@ const (
 	minTouchSpacingMM  = 8.0
 	defaultTouchPoints = 3
 	maxTouchPoints     = 12
+	// maxTouchStartAboveMM is as high as a touch that met the paper on its
+	// first step starts again from.
+	maxTouchStartAboveMM = 5.0
 )
 
 // TouchOffConfig finds the paper before each drawing by touching the pen down
@@ -397,42 +400,53 @@ func (d *drawer) touchOne(
 		return 0, err
 	}
 	start := zDown + cfg.StartAboveMM
-	if err := move(start, true, true); err != nil {
-		return 0, err
-	}
-	baseline, err := d.stillBaseline(ctx)
-	if err != nil {
-		return 0, err
-	}
-	samples := []touchSample{{z: start}}
-	step := cfg.StepMM
-	for z := start - step; z >= zDown-cfg.MaxDepthMM-1e-9; z -= step {
-		if err := move(z, true, false); err != nil {
-			lift()
+descend:
+	for {
+		if err := move(start, true, true); err != nil {
 			return 0, err
 		}
-		force, err := d.settledForce(ctx, baseline)
+		baseline, err := d.stillBaseline(ctx)
 		if err != nil {
-			lift()
 			return 0, err
 		}
-		samples = append(samples, touchSample{z: z, force: force})
-		if force > d.forceGuard.max {
-			lift()
-			return 0, &excessForceError{force: force, limit: d.forceGuard.max}
+		samples := []touchSample{{z: start}}
+		step := cfg.StepMM
+		for z := start - step; z >= zDown-cfg.MaxDepthMM-1e-9; z -= step {
+			if err := move(z, true, false); err != nil {
+				lift()
+				return 0, err
+			}
+			force, err := d.settledForce(ctx, baseline)
+			if err != nil {
+				lift()
+				return 0, err
+			}
+			samples = append(samples, touchSample{z: z, force: force})
+			if force > d.forceGuard.max {
+				lift()
+				return 0, &excessForceError{force: force, limit: d.forceGuard.max}
+			}
+			if cz, ok := contactZ(samples, cfg.Force); ok {
+				lift()
+				// Contact on the first step means the paper is at or above the start: the
+				// baseline was taken pressing on it, and no reading can come out higher.
+				if len(samples) == 2 && start+cfg.StartAboveMM <= zDown+maxTouchStartAboveMM {
+					start += cfg.StartAboveMM
+					d.logger.Infof("drawer: touch at (%.1f, %.1f) met the paper on its first step; starting again from z %.2f",
+						p.X, p.Y, start)
+					continue descend
+				}
+				d.logger.Infof("drawer: touch at (%.1f, %.1f): %.1f N at z %.2f, contact at %.2f",
+					p.X, p.Y, force, z, cz)
+				return cz, nil
+			}
+			if force >= firstTouchForce {
+				step = cfg.FineStepMM
+			}
 		}
-		if cz, ok := contactZ(samples, cfg.Force); ok {
-			lift()
-			d.logger.Infof("drawer: touch at (%.1f, %.1f): %.1f N at z %.2f, contact at %.2f",
-				p.X, p.Y, force, z, cz)
-			return cz, nil
-		}
-		if force >= firstTouchForce {
-			step = cfg.FineStepMM
-		}
+		lift()
+		return 0, fmt.Errorf("felt nothing down to %.1f mm below the paper's configured height; is there paper there?", cfg.MaxDepthMM)
 	}
-	lift()
-	return 0, fmt.Errorf("felt nothing down to %.1f mm below the paper's configured height; is there paper there?", cfg.MaxDepthMM)
 }
 
 // stillBaseline measures until two baselines in a row agree. After the long

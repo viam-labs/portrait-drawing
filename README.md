@@ -220,7 +220,7 @@ sheet keeps its plane.
 |---|---|---|---|
 | `force` | number | no | What counts as touching, over the still reading. Default 1.5. Must be below `force_guard.max_force`. |
 | `press_mm` | number | no | How far below the touched plane the pen draws. Default 0.2; each 0.1 mm is about 1 N with a felt tip on card. A firmer nib is stiffer, so start lower. |
-| `start_above_mm` | number | no | Where each touch starts stepping down, above the configured height. Default 1. |
+| `start_above_mm` | number | no | Where each touch starts stepping down, above the configured height. Default 1. A touch that meets the paper on its first step starts again this much higher, up to 5 mm above the configured height. |
 | `step_mm`, `fine_step_mm` | number | no | Steps before and after the pen first feels the paper. Default 0.2 and 0.05. |
 | `max_depth_mm` | number | no | How far below the configured height a touch may go before it gives up. Default 1.5. |
 | `max_tilt_mm_per_100mm` | number | no | The steepest plane the touches may fit before the drawing is refused as a sheet lying on something. Default 1. The top card of a spring-loaded stack held down at one end by a feed roller slopes by design; on armfarm07's card dispenser that is about 4. |
