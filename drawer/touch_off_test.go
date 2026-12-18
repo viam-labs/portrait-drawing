@@ -181,10 +181,13 @@ func TestTouchPointsN_spreadsTheExtraTouchesOverTheDrawing(t *testing.T) {
 }
 
 func TestTouchPointsAreChecked(t *testing.T) {
-	n, err := parseTouchPoints(map[string]any{"touch_points": 7.0})
+	n, every, err := parseTouchArgs(map[string]any{"touch_points": 7.0, "touch_every": 10.0})
 	test.That(t, err, test.ShouldBeNil)
 	test.That(t, n, test.ShouldEqual, 7)
-	_, err = parseTouchPoints(map[string]any{"touch_points": 2.0})
+	test.That(t, every, test.ShouldEqual, 10)
+	_, _, err = parseTouchArgs(map[string]any{"touch_points": 2.0})
+	test.That(t, err, test.ShouldNotBeNil)
+	_, _, err = parseTouchArgs(map[string]any{"touch_every": -1.0})
 	test.That(t, err, test.ShouldNotBeNil)
 	guard := &ForceGuardConfig{MaxForce: 7.5}
 	test.That(t, (&TouchOffConfig{Points: 20}).validate(guard), test.ShouldNotBeNil)

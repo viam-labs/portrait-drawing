@@ -80,6 +80,10 @@ type TouchOffConfig struct {
 	// the paper where the sheet dips. Each 0.1 mm presses about 1 N more with a
 	// felt tip on card.
 	PressMM *float64 `json:"press_mm,omitempty"`
+	// ReuseForceTolerance is how far a draw's mean stroke force may be from
+	// that of the draws that touched off first, when it went on their plane
+	// (see touch_every), before the next draw touches off again. Default 1.
+	ReuseForceTolerance float64 `json:"reuse_force_tolerance,omitempty"`
 }
 
 func (c TouchOffConfig) pressMM() float64 {
@@ -102,6 +106,7 @@ func (c *TouchOffConfig) withDefaults() TouchOffConfig {
 	def(&out.FineStepMM, defaultTouchFineStepMM)
 	def(&out.MaxDepthMM, defaultTouchMaxDepthMM)
 	def(&out.MaxTiltPer100MM, defaultMaxTiltPer100MM)
+	def(&out.ReuseForceTolerance, defaultReuseForceTolerance)
 	if out.Points == 0 {
 		out.Points = defaultTouchPoints
 	}
@@ -115,6 +120,7 @@ func (c *TouchOffConfig) validate(guard *ForceGuardConfig) error {
 	for name, v := range map[string]float64{
 		"force": c.Force, "start_above_mm": c.StartAboveMM, "step_mm": c.StepMM, "fine_step_mm": c.FineStepMM,
 		"max_depth_mm": c.MaxDepthMM, "press_mm": c.pressMM(), "max_tilt_mm_per_100mm": c.MaxTiltPer100MM,
+		"reuse_force_tolerance": c.ReuseForceTolerance,
 	} {
 		if v < 0 {
 			return fmt.Errorf("touch_off.%s must be >= 0 (0 uses the default), got %g", name, v)
@@ -348,22 +354,22 @@ func touchPointsN(polylines []Polyline, first, n int) [][2]float64 {
 func (d *drawer) touchOff(
 	ctx context.Context, fs *referenceframe.FrameSystem, run *forceRun, at []r3.Vector,
 	orientation spatialmath.Orientation, zDown float64,
-) (*touchPlane, error) {
+) (*touchPlane, []r3.Vector, error) {
 	cfg := d.cfg.TouchOff.withDefaults()
 	found := make([]r3.Vector, len(at))
 	for i, p := range at {
 		z, err := d.touchOne(ctx, fs, run, p, orientation, zDown, cfg)
 		if err != nil {
-			return nil, fmt.Errorf("touch-off %d of %d at (%.1f, %.1f): %w", i+1, len(at), p.X, p.Y, err)
+			return nil, nil, fmt.Errorf("touch-off %d of %d at (%.1f, %.1f): %w", i+1, len(at), p.X, p.Y, err)
 		}
 		found[i] = r3.Vector{X: p.X, Y: p.Y, Z: z}
 	}
 	plane, err := fitPlane(found)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if 100*plane.tilt() > cfg.MaxTiltPer100MM {
-		return nil, fmt.Errorf("the touches fit a plane sloping %.2f mm per 100 mm, more than touch_off.max_tilt_mm_per_100mm (%g); "+
+		return nil, nil, fmt.Errorf("the touches fit a plane sloping %.2f mm per 100 mm, more than touch_off.max_tilt_mm_per_100mm (%g); "+
 			"check the paper is flat and nothing was under the pen", 100*plane.tilt(), cfg.MaxTiltPer100MM)
 	}
 	zs := make([]string, len(found))
@@ -372,7 +378,7 @@ func (d *drawer) touchOff(
 	}
 	d.logger.Infof("drawer: touched off at z %s; paper slopes %.2f mm per 100 mm, bumps up to %.2f mm",
 		strings.Join(zs, ", "), 100*plane.tilt(), plane.maxBump())
-	return plane, nil
+	return plane, found, nil
 }
 
 // Every move down is guarded like a drawing's: a capped pen, being longer, meets
@@ -511,14 +517,15 @@ func (t *touchedPaper) same(paper surface) bool {
 	return t != nil && t.corner.Distance(paper.corner.Point()) < 0.5 && t.across.Distance(paper.across) < 1e-3
 }
 
-// paperPlane touches the paper off, or for a drawing resuming on the sheet the
-// last one measured, reuses that.
+// paperPlane touches the paper off, or reuses what was measured: the sheet's
+// own plane for a drawing resuming on it, the mat's for a draw that touches off
+// only every so often.
 func (d *drawer) paperPlane(
 	ctx context.Context, fs *referenceframe.FrameSystem, run *forceRun, polylines []Polyline, startAt int,
 	paper surface, zDown float64,
-) (*touchPlane, error) {
+) (*touchPlane, matUse, error) {
 	if startAt > 0 && d.touched.same(paper) {
-		return d.touched.plane, nil
+		return d.touched.plane, matUnused, nil
 	}
 	corner := paper.corner.Point()
 	n := d.cfg.TouchOff.withDefaults().Points
@@ -530,10 +537,31 @@ func (d *drawer) paperPlane(
 		x, y := paperToWorld(corner, paper.across, p)
 		at = append(at, r3.Vector{X: x, Y: y})
 	}
-	plane, err := d.touchOff(ctx, fs, run, at, paper.corner.Orientation(), zDown)
+	if plane, ok := d.mat.reusable(zDown, at, paper.touchEvery); ok {
+		d.mat.reused++
+		d.logger.Infof("drawer: no touch-off; drawing on the plane of the last %d, sloping %.2f mm per 100 mm (draw %d of %d)",
+			len(d.mat.touchOffs), 100*plane.tilt(), d.mat.reused+1, paper.touchEvery)
+		d.touched = &touchedPaper{corner: corner, across: paper.across, plane: plane}
+		return plane, matReused, nil
+	}
+	plane, found, err := d.touchOff(ctx, fs, run, at, paper.corner.Orientation(), zDown)
 	if err != nil {
-		return nil, err
+		return nil, matUnused, err
 	}
 	d.touched = &touchedPaper{corner: corner, across: paper.across, plane: plane}
-	return plane, nil
+	if paper.touchEvery < 2 {
+		return plane, matUnused, nil
+	}
+	d.mat = d.mat.add(zDown, found)
+	return plane, matTouched, nil
+}
+
+func (d *drawer) settleMat(use matUse, run *forceRun, finished bool) {
+	if use == matUnused {
+		return
+	}
+	tolerance := d.cfg.TouchOff.withDefaults().ReuseForceTolerance
+	if why := d.mat.settle(use, run.strokes, finished, tolerance); why != "" {
+		d.logger.Infof("drawer: the next draw touches off again: %s", why)
+	}
 }

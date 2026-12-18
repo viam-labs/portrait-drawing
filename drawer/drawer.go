@@ -156,6 +156,9 @@ type surface struct {
 	stroke strokeLimits
 	// touchPoints, when set, is how many touches this drawing's touch-off makes.
 	touchPoints int
+	// touchEvery, when 2 or more, has this drawing touch off only once in that
+	// many like it, and go on the mat's plane otherwise.
+	touchEvery int
 }
 
 type strokeLimits struct{ speed, acceleration float64 }
@@ -319,6 +322,8 @@ type drawer struct {
 	// touched is the paper the last touch-off measured, kept so a drawing that
 	// resumes on the same sheet does not touch it off again.
 	touched *touchedPaper
+	// mat is what the touch-offs of draws carrying touch_every measured.
+	mat *touchedMat
 
 	mu       sync.Mutex
 	cancelFn context.CancelFunc
@@ -551,21 +556,28 @@ type drawArgs struct {
 	StrokeAccelerationDegsPerSecPerSec float64 `json:"stroke_acceleration_degs_per_sec_per_sec,omitempty"`
 	// TouchPoints overrides touch_off.points for this drawing.
 	TouchPoints int `json:"touch_points,omitempty"`
+	// TouchEvery has this drawing touch off only once in that many carrying
+	// it, for sheets lying anywhere on one flat mat: the others go on a plane
+	// through the last few touch-offs.
+	TouchEvery int `json:"touch_every,omitempty"`
 }
 
-func parseTouchPoints(payload any) (int, error) {
+func parseTouchArgs(payload any) (points, every int, err error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return 0, fmt.Errorf("marshal payload: %w", err)
+		return 0, 0, fmt.Errorf("marshal payload: %w", err)
 	}
 	var args drawArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
-		return 0, fmt.Errorf("parse payload: %w", err)
+		return 0, 0, fmt.Errorf("parse payload: %w", err)
 	}
 	if args.TouchPoints != 0 && (args.TouchPoints < 3 || args.TouchPoints > maxTouchPoints) {
-		return 0, fmt.Errorf("touch_points must be 3 to %d, got %d", maxTouchPoints, args.TouchPoints)
+		return 0, 0, fmt.Errorf("touch_points must be 3 to %d, got %d", maxTouchPoints, args.TouchPoints)
 	}
-	return args.TouchPoints, nil
+	if args.TouchEvery < 0 {
+		return 0, 0, fmt.Errorf("touch_every must be >= 0, got %d", args.TouchEvery)
+	}
+	return args.TouchPoints, args.TouchEvery, nil
 }
 
 func (d *drawer) configuredStroke() strokeLimits {
@@ -1079,7 +1091,7 @@ func (d *drawer) draw(parent context.Context, payload any) (map[string]any, erro
 		return nil, fmt.Errorf("drawer: %w", err)
 	}
 	paper.stroke = limits.or(d.configuredStroke())
-	if paper.touchPoints, err = parseTouchPoints(payload); err != nil {
+	if paper.touchPoints, paper.touchEvery, err = parseTouchArgs(payload); err != nil {
 		return nil, fmt.Errorf("drawer: %w", err)
 	}
 	ctx, release, err := d.acquireDrawSlot(parent)
@@ -1297,8 +1309,10 @@ func (d *drawer) executeDraw(ctx context.Context, polylines []Polyline, startAt 
 		}
 	}
 
+	finished := false
 	if d.cfg.TouchOff != nil && d.forceGuard != nil && len(waypoints) > 0 {
-		plane, err := d.paperPlane(ctx, fs, run, polylines, startAt, paper, zDown)
+		plane, use, err := d.paperPlane(ctx, fs, run, polylines, startAt, paper, zDown)
+		defer func() { d.settleMat(use, run, finished) }()
 		if err == nil {
 			// Back over the first stroke, so the approach to it comes straight down.
 			if err = d.guardedMove(ctx, fs, []spatialmath.Pose{above}, run, false, true, nil); err != nil {
@@ -1367,6 +1381,9 @@ func (d *drawer) executeDraw(ctx context.Context, polylines []Polyline, startAt 
 			}
 			return nil, wrapped
 		}
+		if mv.stroke {
+			run.strokes.add(run.stroke)
+		}
 		if pf != nil && mv.stroke && mv.contactMM >= minJudgedStrokeMM {
 			before := pf.offset
 			verdict := pf.judge(run.stroke)
@@ -1411,6 +1428,7 @@ func (d *drawer) executeDraw(ctx context.Context, polylines []Polyline, startAt 
 			}
 		}
 	}
+	finished = true
 	d.logger.Infof("drawer: finished %d polylines in %s", len(polylines), time.Since(startedAt).Round(time.Second))
 	d.hold(nil, 0, surface{})
 

@@ -165,6 +165,12 @@ func (s *forceStats) record(force float64) {
 	s.peak = math.Max(s.peak, force)
 }
 
+func (s *forceStats) add(o forceStats) {
+	s.samples += o.samples
+	s.sum += o.sum
+	s.peak = math.Max(s.peak, o.peak)
+}
+
 func (s *forceStats) mean() float64 {
 	if s.samples == 0 {
 		return 0
@@ -183,6 +189,8 @@ type forceRun struct {
 	lifted, penDown forceStats
 	// stroke is the current pen-down move's share of penDown.
 	stroke forceStats
+	// strokes is the strokes' share of penDown, without the touch-off's steps.
+	strokes forceStats
 	// last and repeats track identical raw readings across moves, since a
 	// frozen sensor stays frozen from one move to the next.
 	last    float64
@@ -211,6 +219,7 @@ func (r *forceRun) summary() map[string]any {
 	out := map[string]any{
 		"baseline": r.baseline,
 		"pen_down": r.penDown.summary(),
+		"strokes":  r.strokes.summary(),
 		"lifted":   r.lifted.summary(),
 	}
 	return out
@@ -226,9 +235,11 @@ func (d *drawer) finishForceRun(run *forceRun) {
 	d.lastForce = run
 	d.mu.Unlock()
 	d.logger.Infof(
-		"drawer: force %q over baseline %.3g: pen down mean %.3g peak %.3g (%d samples), lifted mean %.3g peak %.3g (%d samples)",
+		"drawer: force %q over baseline %.3g: pen down mean %.3g peak %.3g (%d samples), strokes mean %.3g (%d samples), "+
+			"lifted mean %.3g peak %.3g (%d samples)",
 		d.forceGuard.reading, run.baseline,
 		run.penDown.mean(), run.penDown.peak, run.penDown.samples,
+		run.strokes.mean(), run.strokes.samples,
 		run.lifted.mean(), run.lifted.peak, run.lifted.samples)
 }
 
