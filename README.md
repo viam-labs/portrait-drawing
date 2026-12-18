@@ -187,9 +187,13 @@ logs what the force did over its baseline, and `status` keeps the latest as
 "last_force": {
   "baseline": -18.2,
   "pen_down": { "mean": 1.9, "peak": 3.4, "samples": 5210 },
+  "strokes": { "mean": 2.1, "peak": 3.4, "samples": 4630 },
   "lifted": { "mean": 0.3, "peak": 0.8, "samples": 1480 }
 }
 ```
+
+`strokes` is the part of `pen_down` read while drawing strokes, without the
+descents and the touch-off's steps; `reuse_force_tolerance` is judged on its mean.
 
 `pen_down` is what `max_force` is held to and `lifted` what `contact_force` is,
 so these are the numbers to set them from: start with both limits generous,
@@ -225,6 +229,32 @@ sheet keeps its plane.
 | `max_depth_mm` | number | no | How far below the configured height a touch may go before it gives up. Default 1.5. |
 | `max_tilt_mm_per_100mm` | number | no | The steepest plane the touches may fit before the drawing is refused as a sheet lying on something. Default 1. The top card of a spring-loaded stack held down at one end by a feed roller slopes by design; on armfarm07's card dispenser that is about 4. |
 | `points` | int | no | How many touches. Three fix a plane. More, up to 12, follow a surface that rises and falls between them, such as a tag lying over strips of mounting tape: the drawing goes on a least-squares plane through them plus each touch's height off it, blended between touches. Each costs about 3 s. Default 3; a `draw` may carry its own as `touch_points`. |
+| `reuse_force_tolerance` | number | no | For draws carrying `touch_every`: how far a draw's mean stroke force may be from that of the draws that touched off first, in the sensor's units, before the next draw touches off again whatever the count. Default 1, about 0.1 mm of pen height with a felt tip on card. |
+
+A `draw` may carry `touch_every`, for sheets that lie anywhere on one flat
+mat, such as name tags:
+
+```json
+{"draw": {"polylines": [...], "paper": {…}, "touch_every": 10}}
+```
+
+Only one such draw in that many touches off. The others go on a least-squares
+plane through the last 6 touch-offs made this way, with no touches of their
+own, which saves about 3 s a touch. A draw touches off regardless when:
+
+- its drawing lies more than 30 mm outside everything touched so far, where the
+  plane would be a guess;
+- the last draw on a reused plane stopped early, or its mean stroke force was
+  more than `reuse_force_tolerance` from the usual;
+- its sheet's configured height is more than 0.5 mm from the mat's;
+- the module has restarted or the drawer was reconfigured.
+
+A touch-off whose middle touch sits more than 0.2 mm off the plane of those
+before it drops them: the mat or the pen has moved. A reused plane knows
+nothing of what lies under one sheet, such as a strip of tape: that name is
+written at the mat's height, and only the next one touches off. Draws without
+`touch_every`, such as portraits, touch off every time and leave the mat's
+plane alone.
 
 It needs `force_guard`. The arm crosses between touches 40 mm above the paper
 and comes straight down to each, since a free move that also descends can dip
@@ -625,6 +655,7 @@ no blank tag on the mat the write is refused. There is no taught card position.
 | `spacing_mm` | number | no | Spacing of the points along each stroke. Default `2`. |
 | `stroke_speed_degs_per_sec`, `stroke_acceleration_degs_per_sec_per_sec` | number | no | Sent with each write's draw, in place of the drawer's: lettering wants slower, steadier strokes than a portrait. |
 | `touch_points` | int | no | Sent with each write's draw: how many touches the drawer's touch-off makes before each name, in place of its own. More follow a tag lying unevenly, such as over strips of tape, without slowing portraits. 3 to 12; 0 leaves the drawer's. |
+| `touch_every` | int | no | Sent with each write's draw: the drawer touches off for only one name in that many, and writes the others on the plane of its last few touch-offs. For tags lying flat on one mat, with nothing under them. A name whose stroke force is off the usual has the next one touch off regardless; see the drawer's `touch_off`. 0 touches off before every name. |
 
 One drawer serves both surfaces. The queue pauses a portrait before a tag is
 written, the writer draws on the card through the same drawer, and the drawer

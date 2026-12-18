@@ -77,6 +77,10 @@ type Config struct {
 	// name, in place of its own: more follow a tag lying unevenly, such as over
 	// strips of tape. 0 leaves the drawer's.
 	TouchPoints int `json:"touch_points,omitempty"`
+	// TouchEvery has the drawer touch off for only one name in that many and
+	// write the others on the plane of its last few touch-offs, for tags lying
+	// on one flat mat. 0 touches off before every name.
+	TouchEvery int `json:"touch_every,omitempty"`
 }
 
 const defaultFill = 0.8
@@ -100,6 +104,9 @@ func (cfg *Config) Validate(path string) ([]string, []string, error) {
 	}
 	if cfg.TouchPoints != 0 && (cfg.TouchPoints < 3 || cfg.TouchPoints > 12) {
 		return nil, nil, fmt.Errorf("touch_points must be 3 to 12 (0 leaves the drawer's), got %d", cfg.TouchPoints)
+	}
+	if cfg.TouchEvery < 0 {
+		return nil, nil, fmt.Errorf("touch_every must be >= 0, got %d", cfg.TouchEvery)
 	}
 	if cfg.StrokeSpeedDegsPerSec < 0 || cfg.StrokeAccelerationDegsPerSecPerSec < 0 {
 		return nil, nil, errors.New("stroke_speed_degs_per_sec and stroke_acceleration_degs_per_sec_per_sec must be >= 0")
@@ -366,6 +373,9 @@ func (w *textWriter) write(ctx context.Context, payload any) (map[string]any, er
 	}
 	if w.cfg.TouchPoints > 0 {
 		draw["touch_points"] = w.cfg.TouchPoints
+	}
+	if w.cfg.TouchEvery > 0 {
+		draw["touch_every"] = w.cfg.TouchEvery
 	}
 	resp, err := w.drawer.DoCommand(ctx, map[string]any{"draw": draw})
 	if err != nil {

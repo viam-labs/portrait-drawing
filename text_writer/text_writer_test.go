@@ -90,6 +90,7 @@ func TestConfigValidate(t *testing.T) {
 		"negative cap":   {Drawer: "d", PaperFinder: "f", CapHeightMM: -1},
 		"both fonts":     {Drawer: "d", PaperFinder: "f", Outline: true, StrokeFont: "cursive"},
 		"negative speed": {Drawer: "d", PaperFinder: "f", StrokeSpeedDegsPerSec: -1},
+		"negative every": {Drawer: "d", PaperFinder: "f", TouchEvery: -1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := bad.Validate("")
@@ -262,7 +263,7 @@ func TestABadCardInTheWriteIsRefused(t *testing.T) {
 func TestWriteCarriesItsStrokeSpeed(t *testing.T) {
 	cfg := writerConfig()
 	cfg.StrokeSpeedDegsPerSec, cfg.StrokeAccelerationDegsPerSecPerSec = 15, 60
-	cfg.TouchPoints = 7
+	cfg.TouchPoints, cfg.TouchEvery = 7, 10
 	fake := &fakeDrawer{resp: map[string]any{}}
 	w, _ := newTestWriter(t, cfg, fake, tagOnTheMat(), layoutJSON, nil)
 	_, err := w.DoCommand(context.Background(), map[string]any{"write": map[string]any{"text": "Ada"}})
@@ -271,4 +272,5 @@ func TestWriteCarriesItsStrokeSpeed(t *testing.T) {
 	test.That(t, draw["stroke_speed_degs_per_sec"], test.ShouldEqual, 15.0)
 	test.That(t, draw["stroke_acceleration_degs_per_sec_per_sec"], test.ShouldEqual, 60.0)
 	test.That(t, draw["touch_points"], test.ShouldEqual, 7)
+	test.That(t, draw["touch_every"], test.ShouldEqual, 10)
 }
